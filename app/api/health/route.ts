@@ -1,0 +1,25 @@
+import { jsonOk } from "@/lib/http";
+import { coinGeckoConfigured } from "@/lib/coingecko/client";
+import { get } from "@/lib/db";
+import { solanaConfig } from "@/lib/solana/verify";
+
+export const dynamic = "force-dynamic";
+
+export function GET() {
+  const latest = get<{ status: string; finished_at: string | null }>(
+    `SELECT status, finished_at FROM ingestion_runs ORDER BY started_at DESC LIMIT 1`,
+  );
+  const cg = coinGeckoConfigured();
+  return jsonOk({
+    status: "ok",
+    database: "sqlite",
+    coingecko: { configuredKey: cg.hasKey, baseUrl: cg.baseUrl },
+    ai: {
+      provider: "openrouter",
+      configured: Boolean(process.env.OPENROUTER_API_KEY || process.env.AI_API_KEY),
+      model: process.env.AI_MODEL || "openai/gpt-4o-mini",
+    },
+    solana: solanaConfig().network,
+    latestIngestion: latest ?? null,
+  });
+}
