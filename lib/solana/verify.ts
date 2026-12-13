@@ -7,7 +7,7 @@ export function solanaConfig() {
   const network = process.env.NEXT_PUBLIC_SOLANA_NETWORK || "devnet";
   const rpc =
     process.env.NEXT_PUBLIC_SOLANA_RPC_URL ||
-    (network === "mainnet-beta" ? "https://api.mainnet-beta.solana.com" : "https://api.devnet.solana.com");
+    (network === "mainnet-beta" ? "https://solana-rpc.publicnode.com" : "https://api.devnet.solana.com");
   return { network, rpc };
 }
 

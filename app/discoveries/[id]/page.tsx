@@ -19,6 +19,7 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
   const evidence = discovery.evidence as {
     edges?: RelationshipEdge[];
     minCosine?: number;
+    methodologyVersion?: string;
     scores?: Record<string, string>;
     lifecycleReason?: string;
     sharedMetadata?: string[];
@@ -61,7 +62,14 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
           </div>
         </div>
         <div className="px-5 pb-5">
-          <RelationshipMap members={discovery.assets} edges={evidence.edges ?? []} minCosine={evidence.minCosine ?? 0.62} framed={false} heading={false} />
+          <RelationshipMap
+            members={discovery.assets}
+            edges={evidence.edges ?? []}
+            minCosine={evidence.minCosine ?? 0.62}
+            methodologyVersion={evidence.methodologyVersion ?? discovery.methodology_version}
+            framed={false}
+            heading={false}
+          />
         </div>
       </section>
       <aside className="panel space-y-4 p-4">

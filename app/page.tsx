@@ -55,6 +55,7 @@ export default async function OverviewPage() {
     meanCosine?: number;
     edges?: RelationshipEdge[];
     minCosine?: number;
+    methodologyVersion?: string;
     confidenceInputs?: ConfidenceInput[];
     dataWarnings?: string[];
   };
@@ -326,7 +327,12 @@ export default async function OverviewPage() {
       />
 
       {top && top.assets.length > 0 ? (
-        <RelationshipMap members={top.assets} edges={evidence.edges ?? []} minCosine={evidence.minCosine ?? 0.62} />
+        <RelationshipMap
+          members={top.assets}
+          edges={evidence.edges ?? []}
+          minCosine={evidence.minCosine ?? 0.62}
+          methodologyVersion={evidence.methodologyVersion ?? top.methodology_version}
+        />
       ) : null}
 
       {fullReport && brief ? (
