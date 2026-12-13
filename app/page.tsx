@@ -335,6 +335,17 @@ export default async function OverviewPage() {
         />
       ) : null}
 
+      <section className="panel flex flex-wrap items-end justify-between gap-3 p-5">
+        <div>
+          <p className="kicker">Track</p>
+          <h2 className="mt-2 text-sm font-medium">Narrative rotation</h2>
+          <p className="mt-1 max-w-2xl text-xs leading-5 text-[#91a09f]">
+            Compare stored volume and liquidity across narratives. Week-over-week and 7-day retention appear only when the snapshot history actually covers them.
+          </p>
+        </div>
+        <Link href="/rotation" className="text-sm text-[#8be4b4]">Open rotation</Link>
+      </section>
+
       {fullReport && brief ? (
         <section className="panel p-5 sm:p-6">
           <ResearchDocument brief={brief} compact windowNotes={windowNotes(top?.assets ?? [])} />

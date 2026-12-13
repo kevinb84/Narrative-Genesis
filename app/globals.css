@@ -65,6 +65,12 @@ body {
   mix-blend-mode: screen;
 }
 
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .nav-link {
   display: flex;
   align-items: center;
@@ -467,11 +473,13 @@ a { color: inherit; }
     padding: 12px;
     gap: 12px;
   }
+  .brand img { width: 148px; }
   .nav {
-    display: flex;
+    flex-direction: row;
     gap: 6px;
     overflow-x: auto;
   }
+  .nav-link { white-space: nowrap; flex: 0 0 auto; }
   .side-card { display: none; }
   .main { padding: 14px 12px 72px; }
   .planet, .coin { display: none; }

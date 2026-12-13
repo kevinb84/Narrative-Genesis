@@ -1,4 +1,5 @@
 import { CONFIG, FEATURE_VERSION, METHODOLOGY_VERSION, PROMPT_VERSION } from "@/lib/config";
+import { ROTATION_METHOD } from "@/lib/rotation/analyze";
 
 export const dynamic = "force-dynamic";
 
@@ -62,6 +63,17 @@ export default function MethodologyPage() {
           Confidence = 0.30 × data completeness + 0.22 × breadth + 0.18 × persistence + 0.18 × feature agreement (mean pairwise cosine × 100) + 0.12 × metadata agreement.
           It grades the evidence. It is not a probability of success, and price direction is not an input.
           Lifecycle begins at Birth. Emergence requires a second detection. Expansion requires a third detection, five members, and sustained breadth and momentum. A single noisy snapshot cannot skip a stage.
+        </p>
+      </section>
+      <section>
+        <h2 className="text-lg text-[#f0f5f3]">Narrative rotation</h2>
+        <p className="mt-2">
+          Method {ROTATION_METHOD}. Rotation reads lifecycle snapshots already written at ingestion. It does not call CoinGecko again and it does not invent a second history.
+          A narrative&apos;s volume is the sum of member 24h pool volume at that run. Liquidity is the sum of member pool liquidity. Share is that sum divided by the same field across narratives snapshotted in the run. The denominator is tracked narratives, not the Solana market.
+          Change versus the first stored snapshot is shown whenever two snapshots exist. A week-over-week figure is shown only when some snapshot falls within 36 hours of seven days before the latest run. Seven-day and 30-day retention stay blank until the stored span actually covers those windows.
+          A 15% move in volume or liquidity is the activity threshold. If the two fields disagree, the reading is mixed. Emerging means a birth or emergence cluster that is gaining on that threshold, with at least three members. A single snapshot is a first observation, not an emerging narrative. A narrative is concentrated, and is not called rotation, when one active member holds more than 75% of the cluster&apos;s latest stored liquidity.
+          Market-cap share is included only when a positive cap is stored for at least half of the active members. A blank heatmap cell means that narrative was not snapshotted in that run. It is not zero and it is not evidence the tokens disappeared.
+          The model reading may only restate this brief. A reading that introduces a number absent from the brief is discarded.
         </p>
       </section>
       <section>

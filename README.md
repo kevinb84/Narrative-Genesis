@@ -11,7 +11,7 @@ This is research software. It is not a trading bot and it does not predict price
 - Live Solana pool ingestion from CoinGecko on-chain routes.
 - When no API key is configured, those routes are read through the GeckoTerminal v2 API, which serves the same on-chain dataset. `/onchain/networks` and `/onchain/pools/megafilter` return 401 without a key and are not used.
 - Feature extraction, robust-z anomalies, cosine clustering, rejection rules, scores, and lifecycle stages.
-- Overview, discoveries, discovery detail, narratives, research briefs, and methodology.
+- Overview, discoveries, discovery detail, narratives, narrative rotation, research briefs, and methodology.
 - Optional OpenAI interpretation that cannot change engine scores.
 - Solana Memo receipt signing and verification. The default network is devnet.
 
@@ -79,6 +79,20 @@ Version 1.0.0. The in-app methodology page is the operator-facing description. S
 8. Labels require a shared category or keyword on at least 60% of members. Otherwise the title is "Unclassified Solana market cluster".
 9. The first detection is Birth. Emergence needs a later run. One snapshot cannot skip a stage.
 
+## Narrative rotation
+
+Method 1.0.0. The Rotation page reads `lifecycle_snapshots` written during ingestion. Volume is the sum of member 24h pool volume. Liquidity is the sum of member pool liquidity. Share uses only narratives stored in that run, so it is a share of the tracked set, not of Solana.
+
+- Change versus the first stored snapshot is shown when two snapshots exist.
+- Week-over-week change requires a snapshot within 36 hours of seven days before the latest run. Until then the page says coverage is insufficient.
+- 7-day and 30-day retention stay blank until the stored span covers those windows. A missing snapshot is not treated as a token disappearing.
+- A 15% move in volume or liquidity marks gaining or declining. Disagreement between the two is mixed.
+- One pool above 75% of cluster liquidity is labeled concentrated and is not counted as narrative rotation.
+- Market-cap share is included only when a positive cap is stored for at least half of the active members.
+- The model reading restates the measured brief. A reading that introduces a number absent from the brief is discarded.
+
+`GET /api/rotation` returns the same measured report.
+
 ## Solana receipts
 
 A research receipt is a wallet-signed Memo transaction:
@@ -97,6 +111,6 @@ The app never asks for a seed phrase or private key. Verification recomputes the
 
 ## Deployment
 
-The app runs locally with `npm run build` and `npm start`. A public deploy needs a host that can persist SQLite or a Postgres `DATABASE_URL`, plus the environment variables above. Scheduled ingestion should call `POST /api/pipeline`. Set `INGEST_TOKEN` and send it as `x-ingest-token` before exposing that route.
+The app runs locally with `npm run build` and `npm start`. Production is https://narrative-genesis.vercel.app, with Postgres and the Solana network set by environment. Scheduled ingestion should call `POST /api/pipeline`. Set `INGEST_TOKEN` and send it as `x-ingest-token` before exposing that route.
 
 Market data by [CoinGecko](https://www.coingecko.com/).

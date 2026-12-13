@@ -369,3 +369,35 @@ export async function getReport(id: string) {
     receipt,
   };
 }
+
+export async function getRotationInputs() {
+  const narratives = await all<{
+    id: string;
+    proposed_label: string;
+    lifecycle_stage: string;
+    classification_status: string;
+  }>(`SELECT id, proposed_label, lifecycle_stage, classification_status FROM narratives ORDER BY last_detected_at DESC`);
+  const snapshots = await all<{
+    narrative_id: string;
+    snapshot_at: string;
+    volume: number | null;
+    liquidity: number | null;
+    breadth: number | null;
+    evidence: unknown;
+  }>(`SELECT narrative_id, snapshot_at, volume, liquidity, breadth, evidence FROM lifecycle_snapshots ORDER BY snapshot_at ASC`);
+  const members = await all<{
+    narrative_id: string;
+    symbol: string;
+    liquidity_usd: number | null;
+    market_cap_usd: number | null;
+  }>(
+    `SELECT na.narrative_id, a.symbol, o.liquidity_usd, o.market_cap_usd
+     FROM narrative_assets na
+     JOIN assets a ON a.id = na.asset_id
+     LEFT JOIN market_observations o ON o.id = (
+       SELECT id FROM market_observations m WHERE m.asset_id = na.asset_id ORDER BY m.observed_at DESC LIMIT 1
+     )
+     WHERE na.membership_status = 'active'`,
+  );
+  return { narratives, snapshots, members };
+}

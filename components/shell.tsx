@@ -5,12 +5,13 @@ import { usePathname, useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import { ConnectWallet } from "@/components/connect-wallet";
 import { FreshnessClock, FreshnessPill, UpdatedAgo } from "@/components/freshness-badge";
-import { Compass, FlaskConical, Layers3, ScrollText, Search, Waypoints } from "lucide-react";
+import { Compass, FlaskConical, Layers3, Orbit, ScrollText, Search, Waypoints } from "lucide-react";
 
 const links = [
   { href: "/", label: "Overview", icon: Compass },
   { href: "/discoveries", label: "Discoveries", icon: Waypoints },
   { href: "/narratives", label: "Narratives", icon: Layers3 },
+  { href: "/rotation", label: "Rotation", icon: Orbit },
   { href: "/research", label: "Research", icon: FlaskConical },
   { href: "/methodology", label: "Methodology", icon: ScrollText },
 ];
@@ -58,7 +59,7 @@ export function Shell({
         <Link href="/" className="brand" aria-label="Narrative Genesis">
           <img src="/logo.png" alt="Narrative Genesis" />
         </Link>
-        <nav className="nav flex flex-col gap-1">
+        <nav className="nav">
           {links.map((link) => {
             const active = link.href === "/" ? pathname === "/" : pathname.startsWith(link.href);
             const Icon = link.icon;
