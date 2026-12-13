@@ -80,8 +80,8 @@ describe("relationship graph layout", () => {
     const points = layoutRelationshipGraph(
       ["a", "b", "c"],
       [
-        { left: "a", right: "b", cosine: 0.91 },
-        { left: "c", right: "missing", cosine: 0.99 },
+        { left: "a", right: "b" },
+        { left: "c", right: "missing" },
       ],
     );
     expect(points.map((point) => point.id).sort()).toEqual(["a", "b", "c"]);

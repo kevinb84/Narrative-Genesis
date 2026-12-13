@@ -75,9 +75,9 @@ export type RotationReport = {
     hours: number | null;
     snapshotCount: number;
     narrativeCount: number;
-    weekOverWeek: false | true;
-    retention7d: false;
-    retention30d: false;
+    weekOverWeek: boolean;
+    retention7d: boolean;
+    retention30d: boolean;
     weekReason: string;
     retentionReason: string;
   };

@@ -16,7 +16,7 @@ export async function GET() {
     })),
     snapshots: stored.snapshots.map((row) => ({
       narrativeId: row.narrative_id,
-      at: row.snapshot_at instanceof Date ? row.snapshot_at.toISOString() : String(row.snapshot_at ?? ""),
+      at: stamp(row.snapshot_at),
       volume: row.volume,
       liquidity: row.liquidity,
       breadth: row.breadth,
@@ -33,4 +33,9 @@ export async function GET() {
     })),
   });
   return NextResponse.json(report);
+}
+
+function stamp(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return String(value ?? "");
 }
