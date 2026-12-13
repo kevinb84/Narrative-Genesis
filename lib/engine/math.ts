@@ -148,8 +148,19 @@ export type Scores = {
   breadth: number;
   persistence: number;
   confidence: number;
+  confidenceInputs: ConfidenceInput[];
   explanations: Record<string, string>;
 };
+
+export type ConfidenceInput = { key: string; label: string; value: number; weight: number };
+
+export const CONFIDENCE_WEIGHTS = {
+  dataQuality: 0.3,
+  breadth: 0.22,
+  persistence: 0.18,
+  agreement: 0.18,
+  metadata: 0.12,
+} as const;
 
 export function scoreCluster(input: ScoreInput): Scores {
   let novelty = 45;
@@ -173,9 +184,15 @@ export function scoreCluster(input: ScoreInput): Scores {
 
   const agreement = input.meanPairwiseCosine === null ? 40 : clampScore(input.meanPairwiseCosine * 100);
   const metadata = input.metadataAgreement === null ? 35 : clampScore(input.metadataAgreement * 100);
-  const confidence = clampScore(
-    input.dataQuality * 0.3 + breadth * 0.22 + persistence * 0.18 + agreement * 0.18 + metadata * 0.12,
-  );
+  const w = CONFIDENCE_WEIGHTS;
+  const confidenceInputs: ConfidenceInput[] = [
+    { key: "dataQuality", label: "Data completeness", value: clampScore(input.dataQuality), weight: w.dataQuality },
+    { key: "breadth", label: "Breadth", value: breadth, weight: w.breadth },
+    { key: "persistence", label: "Persistence", value: persistence, weight: w.persistence },
+    { key: "agreement", label: "Feature agreement", value: agreement, weight: w.agreement },
+    { key: "metadata", label: "Metadata agreement", value: metadata, weight: w.metadata },
+  ];
+  const confidence = clampScore(confidenceInputs.reduce((sum, item) => sum + item.value * item.weight, 0));
 
   return {
     novelty,
@@ -183,6 +200,7 @@ export function scoreCluster(input: ScoreInput): Scores {
     breadth,
     persistence,
     confidence,
+    confidenceInputs,
     explanations: {
       novelty:
         "Higher when member pools are newly created and no stored historical cluster has a similar feature centroid. This is not a forecast.",

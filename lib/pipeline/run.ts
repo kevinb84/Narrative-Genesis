@@ -1,7 +1,7 @@
 import { CONFIG, FEATURE_VERSION, METHODOLOGY_VERSION } from "@/lib/config";
 import { coinGeckoGet } from "@/lib/coingecko/client";
-import { dedupePools, parseOhlcv, parsePoolList, parseTokenInfo, type ParsedPool } from "@/lib/coingecko/parse";
-import { all, get, run } from "@/lib/db";
+import { dedupePools, screenPools, parseOhlcv, parsePoolList, parseTokenInfo, type ParsedPool } from "@/lib/coingecko/parse";
+import { all, asJson, get, parseJson, run } from "@/lib/db";
 import { classifyCluster } from "@/lib/engine/classify";
 import {
   clampScore,
@@ -78,7 +78,7 @@ export function runPipeline(force = false): Promise<PipelineResult> {
 async function execute(force: boolean): Promise<PipelineResult> {
   const runId = crypto.randomUUID();
   const startedAt = new Date().toISOString();
-  const recent = get<{ finished_at: string; status: string }>(
+  const recent = await get<{ finished_at: string; status: string }>(
     `SELECT finished_at, status FROM ingestion_runs WHERE status = 'completed' ORDER BY finished_at DESC LIMIT 1`,
   );
   if (!force && recent?.finished_at && Date.now() - Date.parse(recent.finished_at) < CONFIG.pipelineCooldownMs) {
@@ -93,7 +93,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
     };
   }
 
-  run(
+  await run(
     `INSERT INTO ingestion_runs (id, started_at, status, source) VALUES (?, ?, 'running', 'coingecko')`,
     [runId, startedAt],
   );
@@ -104,9 +104,12 @@ async function execute(force: boolean): Promise<PipelineResult> {
       0,
     );
     const fresh = await coinGeckoGet("/onchain/networks/solana/new_pools?include=base_token,quote_token,dex&page=1", 0);
-    const eligible = dedupePools([...parsePoolList(trending), ...parsePoolList(fresh)]);
+    const parsedPools = [...parsePoolList(trending), ...parsePoolList(fresh)];
+    const eligible = dedupePools(parsedPools);
+    const screen = screenPools(parsedPools);
     const retrievedAt = new Date().toISOString();
-    const prepared = eligible.map((pool) => prepareAsset(pool, retrievedAt));
+    const prepared: FeatureRow[] = [];
+    for (const pool of eligible) prepared.push(await prepareAsset(pool, retrievedAt));
     const universeReturns = prepared
       .map((row) => row.return24h)
       .filter((value): value is number => value !== null);
@@ -120,7 +123,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
     const normalized = normalize(withRelative);
     const calculatedAt = new Date().toISOString();
     for (const row of normalized) {
-      run(
+      await run(
         `INSERT INTO asset_features (
           id, asset_id, calculated_at, return_1h, return_4h, return_24h, return_7d,
           volume_change_24h, volume_acceleration, liquidity_change_24h, volatility_24h,
@@ -142,8 +145,8 @@ async function execute(force: boolean): Promise<PipelineResult> {
           row.activity,
           row.dataQuality,
           FEATURE_VERSION,
-          JSON.stringify(row.vector),
-          JSON.stringify({ flag: row.anomalous, reasons: row.anomalyReasons, names: CONFIG.featureNames }),
+          asJson(row.vector),
+          asJson({ flag: row.anomalous, reasons: row.anomalyReasons, names: CONFIG.featureNames }),
         ],
       );
     }
@@ -171,7 +174,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
         row.categories = info.categories;
         row.description = info.description;
         row.honeypot = info.isHoneypot;
-        run(
+        await run(
           `UPDATE assets SET description = ?, image_url = COALESCE(?, image_url), website_url = ?,
            coingecko_coin_id = COALESCE(?, coingecko_coin_id), category_metadata = ?, metadata_updated_at = ?
            WHERE id = ?`,
@@ -180,7 +183,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
             info.imageUrl,
             info.websiteUrl,
             info.coingeckoCoinId,
-            JSON.stringify({ categories: info.categories, holders: info.holders, gt_score: info.gtScore, is_honeypot: info.isHoneypot }),
+            asJson({ categories: info.categories, holders: info.holders, gt_score: info.gtScore, is_honeypot: info.isHoneypot }),
             retrievedAt,
             assetId,
           ],
@@ -204,7 +207,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
         );
         const candles = parseOhlcv(payload).sort((a, b) => Date.parse(b.candleAt) - Date.parse(a.candleAt));
         for (const candle of candles) {
-          run(
+          await run(
             `INSERT INTO ohlcv_candles (id, pool_id, timeframe, candle_at, open, high, low, close, volume_usd, retrieved_at)
              VALUES (?, ?, 'hour', ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(pool_id, timeframe, candle_at) DO UPDATE SET
@@ -225,7 +228,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
         const closes = candles.map((candle) => candle.close).filter((close): close is number => close !== null && close > 0);
         row.volatility = closeVolatility([...closes].reverse());
         row.return4h = returnOverBars(closes, 4);
-        run(
+        await run(
           `UPDATE asset_features SET volatility_24h = ?, return_4h = ? WHERE asset_id = ? AND calculated_at = ?`,
           [row.volatility, row.return4h, row.assetId, calculatedAt],
         );
@@ -245,7 +248,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
         .map((id) => normalized.find((row) => row.assetId === id))
         .filter((row): row is FeatureRow => Boolean(row));
       if (members.length < CONFIG.minClusterSize) continue;
-      const stored = persistCluster(members, cluster.edges, cluster.meanCosine, calculatedAt);
+      const stored = await persistCluster(members, cluster.edges, cluster.meanCosine, calculatedAt);
       if (stored) discoveryCount += 1;
     }
 
@@ -253,10 +256,12 @@ async function execute(force: boolean): Promise<PipelineResult> {
       network: "solana",
       universe: "CoinGecko Solana trending pools page 1 and new pools page 1",
       eligibleAssets: normalized.length,
-      rawPools: parsePoolList(trending).length + parsePoolList(fresh).length,
+      rawPools: parsedPools.length,
+      screen,
       anomalyThreshold: CONFIG.anomalyZ,
       anomalies: normalized.filter((row) => row.anomalous).length,
       acceptedClusters: accepted.length,
+      storedClusters: discoveryCount,
       rejected,
       benchmarkReturn24h: benchmark,
       historicalNote:
@@ -273,9 +278,9 @@ async function execute(force: boolean): Promise<PipelineResult> {
       ],
     };
 
-    run(
+    await run(
       `UPDATE ingestion_runs SET finished_at = ?, status = 'completed', assets_seen = ?, pools_seen = ?, coverage = ? WHERE id = ?`,
-      [new Date().toISOString(), normalized.length, eligible.length, JSON.stringify(coverage), runId],
+      [new Date().toISOString(), normalized.length, eligible.length, asJson(coverage), runId],
     );
 
     return {
@@ -290,7 +295,7 @@ async function execute(force: boolean): Promise<PipelineResult> {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Ingestion failed";
     log("error", "Pipeline failed", { error: message });
-    run(`UPDATE ingestion_runs SET finished_at = ?, status = 'failed', error = ? WHERE id = ?`, [
+    await run(`UPDATE ingestion_runs SET finished_at = ?, status = 'failed', error = ? WHERE id = ?`, [
       new Date().toISOString(),
       message,
       runId,
@@ -299,38 +304,38 @@ async function execute(force: boolean): Promise<PipelineResult> {
   }
 }
 
-function prepareAsset(pool: ParsedPool, retrievedAt: string): FeatureRow {
-  const existingAsset = get<{ id: string }>(
+async function prepareAsset(pool: ParsedPool, retrievedAt: string): Promise<FeatureRow> {
+  const existingAsset = await get<{ id: string }>(
     `SELECT id FROM assets WHERE network = 'solana' AND token_address = ?`,
     [pool.asset.address],
   );
   const assetId = existingAsset?.id ?? crypto.randomUUID();
   if (!existingAsset) {
-    run(
+    await run(
       `INSERT INTO assets (
         id, network, token_address, coingecko_coin_id, name, symbol, image_url, first_seen_at, last_seen_at
       ) VALUES (?, 'solana', ?, ?, ?, ?, ?, ?, ?)`,
       [assetId, pool.asset.address, pool.asset.coingeckoCoinId, pool.asset.name, pool.asset.symbol, pool.asset.imageUrl, retrievedAt, retrievedAt],
     );
   } else {
-    run(
+    await run(
       `UPDATE assets SET name = ?, symbol = ?, image_url = COALESCE(?, image_url),
        coingecko_coin_id = COALESCE(?, coingecko_coin_id), last_seen_at = ? WHERE id = ?`,
       [pool.asset.name, pool.asset.symbol, pool.asset.imageUrl, pool.asset.coingeckoCoinId, retrievedAt, assetId],
     );
   }
 
-  const existingPool = get<{ id: string }>(
+  const existingPool = await get<{ id: string }>(
     `SELECT id FROM pools WHERE network = 'solana' AND pool_address = ?`,
     [pool.poolAddress],
   );
   const poolId = existingPool?.id ?? crypto.randomUUID();
   if (!existingPool) {
-    run(
+    await run(
       `INSERT INTO pools (
         id, network, asset_id, pool_address, dex_name, base_token_address, quote_token_address,
         first_seen_at, last_seen_at, is_active, metadata
-      ) VALUES (?, 'solana', ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      ) VALUES (?, 'solana', ?, ?, ?, ?, ?, ?, ?, TRUE, ?)`,
       [
         poolId,
         assetId,
@@ -340,25 +345,25 @@ function prepareAsset(pool: ParsedPool, retrievedAt: string): FeatureRow {
         pool.quote?.address ?? null,
         retrievedAt,
         retrievedAt,
-        JSON.stringify({ name: pool.name, pool_created_at: pool.poolCreatedAt }),
+        asJson({ name: pool.name, pool_created_at: pool.poolCreatedAt }),
       ],
     );
   } else {
-    run(`UPDATE pools SET last_seen_at = ?, is_active = 1, dex_name = ?, metadata = ? WHERE id = ?`, [
+    await run(`UPDATE pools SET last_seen_at = ?, is_active = TRUE, dex_name = ?, metadata = ? WHERE id = ?`, [
       retrievedAt,
       pool.dexName,
-      JSON.stringify({ name: pool.name, pool_created_at: pool.poolCreatedAt }),
+      asJson({ name: pool.name, pool_created_at: pool.poolCreatedAt }),
       poolId,
     ]);
   }
 
-  const previous = get<{ liquidity_usd: number | null; volume_usd: number | null; observed_at: string }>(
+  const previous = await get<{ liquidity_usd: number | null; volume_usd: number | null; observed_at: string }>(
     `SELECT liquidity_usd, volume_usd, observed_at FROM market_observations
      WHERE asset_id = ? AND source = 'coingecko_pool_snapshot' ORDER BY observed_at DESC LIMIT 1`,
     [assetId],
   );
 
-  run(
+  await run(
     `INSERT INTO market_observations (
       id, asset_id, pool_id, observed_at, retrieved_at, price_usd, volume_usd, liquidity_usd,
       market_cap_usd, fully_diluted_valuation_usd, buys, sells, transactions, source, raw_payload
@@ -377,7 +382,7 @@ function prepareAsset(pool: ParsedPool, retrievedAt: string): FeatureRow {
       pool.buys24h,
       pool.sells24h,
       pool.transactions24h,
-      JSON.stringify(pool.raw),
+      asJson(pool.raw),
     ],
   );
 
@@ -459,20 +464,20 @@ function normalize(rows: FeatureRow[]): FeatureRow[] {
   });
 }
 
-function persistCluster(
+async function persistCluster(
   members: FeatureRow[],
   edges: Array<{ left: string; right: string; cosine: number; overlap: number }>,
   meanCosine: number,
   detectedAt: string,
-): boolean {
+): Promise<boolean> {
   const addresses = members.map((member) => member.address);
-  const narratives = all<{ id: string; metadata: string | null; first_detected_at: string; lifecycle_stage: string }>(
+  const narratives = await all<{ id: string; metadata: string | null; first_detected_at: string; lifecycle_stage: string }>(
     `SELECT id, metadata, first_detected_at, lifecycle_stage FROM narratives`,
   );
   let narrativeId: string | null = null;
   let best = 0;
   for (const narrative of narratives) {
-    const metadata = narrative.metadata ? (JSON.parse(narrative.metadata) as { addresses?: string[] }) : {};
+    const metadata = parseJson<{ addresses?: string[] }>(narrative.metadata, {});
     const score = jaccard(addresses, metadata.addresses ?? []);
     if (score > best) {
       best = score;
@@ -482,13 +487,13 @@ function persistCluster(
   if (best < 0.4) narrativeId = null;
 
   const history = narrativeId
-    ? all<{ lifecycle_stage: string; breadth: number; momentum: number; evidence: string | null }>(
+    ? await all<{ lifecycle_stage: string; breadth: number; momentum: number; evidence: string | null }>(
         `SELECT lifecycle_stage, breadth, momentum, evidence FROM lifecycle_snapshots WHERE narrative_id = ? ORDER BY snapshot_at ASC`,
         [narrativeId],
       )
     : [];
   const historyPoints: LifecyclePoint[] = history.map((snapshot) => {
-    const evidence = snapshot.evidence ? (JSON.parse(snapshot.evidence) as { memberCount?: number }) : {};
+    const evidence = parseJson<{ memberCount?: number }>(snapshot.evidence, {});
     return {
       stage: snapshot.lifecycle_stage as LifecyclePoint["stage"],
       breadth: snapshot.breadth,
@@ -515,7 +520,7 @@ function persistCluster(
     .map((member) => (member.poolCreatedAt ? (Date.now() - Date.parse(member.poolCreatedAt)) / 36e5 : null))
     .filter((age): age is number => age !== null && Number.isFinite(age));
   const poolAgeHours = ages.length ? Math.min(...ages) : null;
-  const prior = findAnalogues(members, narrativeId);
+  const prior = await findAnalogues(members, narrativeId);
   const hhi = herfindahl(members.map((member) => member.liquidityUsd ?? 0));
   const volumeZ = mean(members.map((member) => member.vector[4]).filter((value): value is number => value !== null));
   const relativeZ = mean(members.map((member) => member.vector[7]).filter((value): value is number => value !== null));
@@ -540,7 +545,7 @@ function persistCluster(
   const now = detectedAt;
   if (!narrativeId) {
     narrativeId = crypto.randomUUID();
-    run(
+    await run(
       `INSERT INTO narratives (
         id, name, proposed_label, description, lifecycle_stage, classification_status,
         first_detected_at, last_detected_at, current_confidence, current_breadth, current_momentum,
@@ -559,13 +564,13 @@ function persistCluster(
         scores.breadth,
         scores.momentum,
         members.reduce((sum, member) => sum + (member.liquidityUsd ?? 0), 0),
-        JSON.stringify({ addresses, sharedMetadata: label.sharedMetadata, contradictory: label.contradictory }),
+        asJson({ addresses, sharedMetadata: label.sharedMetadata, contradictory: label.contradictory }),
         now,
         now,
       ],
     );
   } else {
-    run(
+    await run(
       `UPDATE narratives SET name = ?, proposed_label = ?, description = ?, lifecycle_stage = ?,
        classification_status = ?, last_detected_at = ?, current_confidence = ?, current_breadth = ?,
        current_momentum = ?, current_liquidity = ?, metadata = ?, updated_at = ? WHERE id = ?`,
@@ -580,14 +585,14 @@ function persistCluster(
         scores.breadth,
         scores.momentum,
         members.reduce((sum, member) => sum + (member.liquidityUsd ?? 0), 0),
-        JSON.stringify({ addresses, sharedMetadata: label.sharedMetadata, contradictory: label.contradictory }),
+        asJson({ addresses, sharedMetadata: label.sharedMetadata, contradictory: label.contradictory }),
         now,
         narrativeId,
       ],
     );
   }
 
-  const recentDiscovery = get<{ id: string; detection_timestamp: string }>(
+  const recentDiscovery = await get<{ id: string; detection_timestamp: string }>(
     `SELECT id, detection_timestamp FROM discoveries WHERE narrative_id = ? AND status = 'active' ORDER BY detection_timestamp DESC LIMIT 1`,
     [narrativeId],
   );
@@ -626,8 +631,12 @@ function persistCluster(
       liquidityUsd: member.liquidityUsd,
       dataQuality: member.dataQuality,
       categories: member.categories,
+      poolCreatedAt: member.poolCreatedAt,
     })),
     scores: scores.explanations,
+    confidenceInputs: scores.confidenceInputs,
+    metadataAgreement: label.metadataAgreement,
+    dataWarnings: dataWarnings(members, detectedAt),
     lifecycleReason: lifecycle.reason,
     sharedMetadata: label.sharedMetadata,
     contradictory: label.contradictory,
@@ -635,7 +644,7 @@ function persistCluster(
   };
 
   if (reuse) {
-    run(
+    await run(
       `UPDATE discoveries SET title = ?, description = ?, detection_timestamp = ?, status = 'active',
        novelty_score = ?, momentum_score = ?, breadth_score = ?, persistence_score = ?, confidence_score = ?,
        data_quality_score = ?, evidence = ?, limitations = ?, updated_at = ? WHERE id = ?`,
@@ -649,15 +658,15 @@ function persistCluster(
         scores.persistence,
         scores.confidence,
         mean(members.map((member) => member.dataQuality)),
-        JSON.stringify(evidence),
-        JSON.stringify(limitations),
+        asJson(evidence),
+        asJson(limitations),
         now,
         discoveryId,
       ],
     );
   } else {
     const firstObserved = history[0] ? narratives.find((item) => item.id === narrativeId)?.first_detected_at ?? now : now;
-    run(
+    await run(
       `INSERT INTO discoveries (
         id, narrative_id, title, description, detection_timestamp, first_observed_at, status,
         novelty_score, momentum_score, breadth_score, persistence_score, confidence_score,
@@ -677,8 +686,8 @@ function persistCluster(
         scores.confidence,
         mean(members.map((member) => member.dataQuality)),
         METHODOLOGY_VERSION,
-        JSON.stringify(evidence),
-        JSON.stringify(limitations),
+        asJson(evidence),
+        asJson(limitations),
         now,
         now,
       ],
@@ -687,32 +696,32 @@ function persistCluster(
 
   for (const member of members) {
     const reason = member.anomalyReasons.join("; ") || "Included by feature similarity to anomalous members.";
-    const existing = get<{ id: string; first_associated_at: string }>(
+    const existing = await get<{ id: string; first_associated_at: string }>(
       `SELECT id, first_associated_at FROM narrative_assets WHERE narrative_id = ? AND asset_id = ?`,
       [narrativeId, member.assetId],
     );
     if (!existing) {
-      run(
+      await run(
         `INSERT INTO narrative_assets (
           id, narrative_id, asset_id, membership_score, membership_reason, first_associated_at, last_associated_at, membership_status
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')`,
         [crypto.randomUUID(), narrativeId, member.assetId, meanCosine, reason, now, now],
       );
     } else {
-      run(
+      await run(
         `UPDATE narrative_assets SET membership_score = ?, membership_reason = ?, last_associated_at = ?, membership_status = 'active' WHERE id = ?`,
         [meanCosine, reason, now, existing.id],
       );
     }
   }
   const placeholders = members.map(() => "?").join(", ");
-  run(
+  await run(
     `UPDATE narrative_assets SET membership_status = 'inactive', last_associated_at = ?
      WHERE narrative_id = ? AND asset_id NOT IN (${placeholders})`,
     [now, narrativeId, ...members.map((member) => member.assetId)],
   );
 
-  run(
+  await run(
     `INSERT INTO lifecycle_snapshots (
       id, narrative_id, snapshot_at, lifecycle_stage, breadth, momentum, volume, liquidity, persistence, confidence, evidence
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -727,13 +736,13 @@ function persistCluster(
       members.reduce((sum, member) => sum + (member.liquidityUsd ?? 0), 0),
       scores.persistence,
       scores.confidence,
-      JSON.stringify({ reason: lifecycle.reason, memberCount: members.length, meanCosine }),
+      asJson({ reason: lifecycle.reason, memberCount: members.length, meanCosine }),
     ],
   );
 
-  run(`DELETE FROM historical_analogues WHERE discovery_id = ?`, [discoveryId]);
+  await run(`DELETE FROM historical_analogues WHERE discovery_id = ?`, [discoveryId]);
   for (const analogue of prior.analogues) {
-    run(
+    await run(
       `INSERT INTO historical_analogues (
         id, discovery_id, historical_narrative_id, similarity_score, comparison_method, outcome,
         observed_duration, supporting_features, limitations
@@ -746,19 +755,37 @@ function persistCluster(
         "cosine similarity of member-average robust-z feature vectors",
         analogue.outcome,
         analogue.duration,
-        JSON.stringify(analogue.features),
-        JSON.stringify([prior.limitations]),
+        asJson(analogue.features),
+        asJson([prior.limitations]),
       ],
     );
   }
 
-  buildDeterministicReport(discoveryId);
+  await buildDeterministicReport(discoveryId);
   return true;
 }
 
-function findAnalogues(members: FeatureRow[], currentNarrativeId: string | null) {
+function dataWarnings(members: FeatureRow[], detectedAt: string): string[] {
+  const warnings: string[] = [];
+  for (const member of members) {
+    const age = member.poolCreatedAt ? (Date.parse(detectedAt) - Date.parse(member.poolCreatedAt)) / 36e5 : null;
+    if (age !== null && Number.isFinite(age) && age < 24 && member.return24h !== null) {
+      warnings.push(
+        `${member.symbol}'s pool is ${Math.max(0, Math.round(age))}h old, so CoinGecko's 24h change is measured from launch, not across a full day.`,
+      );
+    }
+    if (member.return24h !== null && Math.abs(member.return24h) >= 10) {
+      warnings.push(
+        `${member.symbol}'s 24h change is ${(member.return24h * 100).toFixed(0)}%. Robust z-scores are clipped at ±${CONFIG.robustZClip}, so this outlier cannot outweigh the other features.`,
+      );
+    }
+  }
+  return warnings;
+}
+
+async function findAnalogues(members: FeatureRow[], currentNarrativeId: string | null) {
   const centroid = averageVector(members.map((member) => member.vector));
-  const others = all<{
+  const others = await all<{
     id: string;
     narrative_id: string | null;
     title: string;
@@ -768,7 +795,7 @@ function findAnalogues(members: FeatureRow[], currentNarrativeId: string | null)
   }>(
     `SELECT d.id, d.narrative_id, d.title, d.evidence, d.first_observed_at, d.detection_timestamp
      FROM discoveries d
-     WHERE d.status = 'active' AND (? IS NULL OR d.narrative_id != ?)
+     WHERE d.status = 'active' AND (?::uuid IS NULL OR d.narrative_id != ?::uuid)
      ORDER BY d.detection_timestamp DESC LIMIT 40`,
     [currentNarrativeId, currentNarrativeId],
   );
@@ -780,21 +807,22 @@ function findAnalogues(members: FeatureRow[], currentNarrativeId: string | null)
     features: Record<string, unknown>;
   }> = [];
   for (const discovery of others) {
-    const evidence = JSON.parse(discovery.evidence) as { members?: Array<{ assetId: string }> };
+    const evidence = parseJson<{ members?: Array<{ assetId: string }> }>(discovery.evidence, {});
     const ids = evidence.members?.map((member) => member.assetId) ?? [];
     if (ids.length === 0) continue;
-    const vectors = ids.flatMap((id) => {
-      const feature = get<{ vector_json: string }>(
+    const vectors: Array<Array<number | null>> = [];
+    for (const id of ids) {
+      const feature = await get<{ vector_json: string }>(
         `SELECT vector_json FROM asset_features WHERE asset_id = ? ORDER BY calculated_at DESC LIMIT 1`,
         [id],
       );
-      return feature ? [JSON.parse(feature.vector_json) as Array<number | null>] : [];
-    });
+      if (feature) vectors.push(parseJson<Array<number | null>>(feature.vector_json, []));
+    }
     const otherCentroid = averageVector(vectors);
     const similarity = cosineOf(centroid, otherCentroid);
     if (similarity === null || similarity < 0.55) continue;
     const stage = discovery.narrative_id
-      ? get<{ lifecycle_stage: string }>(`SELECT lifecycle_stage FROM narratives WHERE id = ?`, [discovery.narrative_id])
+      ? await get<{ lifecycle_stage: string }>(`SELECT lifecycle_stage FROM narratives WHERE id = ?`, [discovery.narrative_id])
       : undefined;
     const hours = (Date.parse(discovery.detection_timestamp) - Date.parse(discovery.first_observed_at)) / 36e5;
     let outcome = "insufficient data";

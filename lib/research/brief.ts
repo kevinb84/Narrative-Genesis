@@ -1,5 +1,5 @@
 import { PROMPT_VERSION } from "@/lib/config";
-import { all, get, parseJson, run } from "@/lib/db";
+import { all, asJson, get, parseJson, run } from "@/lib/db";
 import { reportFingerprint, type CanonicalReport } from "@/lib/solana/hash";
 
 type DiscoveryRow = {
@@ -17,14 +17,14 @@ type DiscoveryRow = {
   limitations: string;
 };
 
-export function buildDeterministicReport(discoveryId: string): string | null {
-  const discovery = get<DiscoveryRow>(`SELECT * FROM discoveries WHERE id = ?`, [discoveryId]);
+export async function buildDeterministicReport(discoveryId: string): Promise<string | null> {
+  const discovery = await get<DiscoveryRow>(`SELECT * FROM discoveries WHERE id = ?`, [discoveryId]);
   if (!discovery) return null;
   const evidence = parseJson<Record<string, unknown>>(discovery.evidence, {});
   const limitations = parseJson<string[]>(discovery.limitations, []);
   const members = Array.isArray(evidence.members) ? evidence.members : [];
   const contradictory = Array.isArray(evidence.contradictory) ? evidence.contradictory : [];
-  const analogues = getAnalogues(discoveryId);
+  const analogues = await getAnalogues(discoveryId);
   const summary = [
     discovery.title + ".",
     String(evidence.lifecycleReason ?? "The cluster was detected from stored market features."),
@@ -33,11 +33,11 @@ export function buildDeterministicReport(discoveryId: string): string | null {
   ].join(" ");
 
   const generatedAt = new Date().toISOString();
-  const reportId =
-    get<{ id: string }>(
-      `SELECT id FROM research_reports WHERE discovery_id = ? AND model = 'deterministic-v1' ORDER BY generated_at DESC LIMIT 1`,
-      [discoveryId],
-    )?.id ?? crypto.randomUUID();
+  const existingBrief = await get<{ id: string }>(
+    `SELECT id FROM research_reports WHERE discovery_id = ? AND model = 'deterministic-v1' ORDER BY generated_at DESC LIMIT 1`,
+    [discoveryId],
+  );
+  const reportId = existingBrief?.id ?? crypto.randomUUID();
 
   const canonical: CanonicalReport = {
     app: "narrative-genesis",
@@ -87,29 +87,29 @@ export function buildDeterministicReport(discoveryId: string): string | null {
     limitations,
   };
 
-  const existing = get<{ id: string }>(`SELECT id FROM research_reports WHERE id = ?`, [reportId]);
+  const existing = await get<{ id: string }>(`SELECT id FROM research_reports WHERE id = ?`, [reportId]);
   const params = [
     discovery.narrative_id,
     generatedAt,
     summary,
-    JSON.stringify(evidence.members ?? []),
-    JSON.stringify(contradictory),
-    JSON.stringify(analogues),
-    JSON.stringify(canonical.invalidation_conditions),
+    asJson(evidence.members ?? []),
+    asJson(contradictory),
+    asJson(analogues),
+    asJson(canonical.invalidation_conditions),
     "Confidence is the engine's evidence score, not a model estimate and not a probability.",
-    JSON.stringify(full),
+    asJson(full),
     finger.sha256,
     reportId,
   ];
   if (existing) {
-    run(
+    await run(
       `UPDATE research_reports SET narrative_id = ?, generated_at = ?, summary = ?, supporting_evidence = ?,
        contradictory_evidence = ?, historical_context = ?, invalidation_conditions = ?, confidence_explanation = ?,
        full_report = ?, content_hash = ? WHERE id = ?`,
       params,
     );
   } else {
-    run(
+    await run(
       `INSERT INTO research_reports (
         id, discovery_id, narrative_id, generated_at, model, prompt_version, summary, supporting_evidence,
         contradictory_evidence, historical_context, invalidation_conditions, confidence_explanation, full_report, content_hash
@@ -121,12 +121,12 @@ export function buildDeterministicReport(discoveryId: string): string | null {
         generatedAt,
         PROMPT_VERSION,
         summary,
-        JSON.stringify(evidence.members ?? []),
-        JSON.stringify(contradictory),
-        JSON.stringify(analogues),
-        JSON.stringify(canonical.invalidation_conditions),
+        asJson(evidence.members ?? []),
+        asJson(contradictory),
+        asJson(analogues),
+        asJson(canonical.invalidation_conditions),
         "Confidence is the engine's evidence score, not a model estimate and not a probability.",
-        JSON.stringify(full),
+        asJson(full),
         finger.sha256,
       ],
     );
@@ -134,8 +134,8 @@ export function buildDeterministicReport(discoveryId: string): string | null {
   return reportId;
 }
 
-function getAnalogues(discoveryId: string) {
-  return all(
+async function getAnalogues(discoveryId: string) {
+  return await all(
     `SELECT historical_narrative_id, similarity_score, outcome, observed_duration, supporting_features, limitations
      FROM historical_analogues WHERE discovery_id = ? ORDER BY similarity_score DESC`,
     [discoveryId],

@@ -18,6 +18,7 @@ export default function MethodologyPage() {
           Solana pools come from CoinGecko on-chain trending pools and new pools, page 1, with base token, quote token, and DEX included.
           An asset must have at least ${CONFIG.minLiquidityUsd.toLocaleString()} liquidity, ${CONFIG.minVolume24hUsd.toLocaleString()} of 24h volume, and a positive price.
           SOL, wSOL, USDC, and USDT are quote assets, not cluster members. Snapshot time is the retrieval time. Candle time is the exchange candle timestamp.
+          Data is read in ingestion runs, not streamed. The status reads Fresh when the last completed run finished within {CONFIG.staleAfterMinutes} minutes and Stale after that.
         </p>
       </section>
       <section>
@@ -29,6 +30,20 @@ export default function MethodologyPage() {
           <li>Liquidity change uses the previous stored snapshot. It is empty on the first observation.</li>
           <li>Relative strength = asset 24h return minus the median 24h return of the eligible universe.</li>
           <li>Robust z = 0.6745 × (value − median) / MAD, clipped to ±{CONFIG.robustZClip}. Missing coordinates are skipped, never treated as zero.</li>
+        </ul>
+      </section>
+      <section id="outliers">
+        <h2 className="text-lg text-[#f0f5f3]">Return windows and outliers</h2>
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          <li>
+            The 24h return is CoinGecko&apos;s pool price change. When a pool is younger than 24 hours, that figure runs from the pool&apos;s first trade, so the interface marks it
+            “since launch” with the pool age taken from <code>pool_created_at</code>.
+          </li>
+          <li>
+            Extreme returns stay in the data exactly as reported. The median and MAD do not move with one outlier, and the ±{CONFIG.robustZClip} clip caps its influence on similarity and
+            momentum.
+          </li>
+          <li>Candle timestamps are UTC hour starts from CoinGecko. The hour still open at ingestion is excluded from the volume acceleration chart.</li>
         </ul>
       </section>
       <section>
@@ -44,6 +59,8 @@ export default function MethodologyPage() {
         <p className="mt-2">
           A hypothesis label requires the same CoinGecko category, or the same theme keyword, on at least 60% of members. Otherwise the title is “Unclassified Solana market cluster”.
           Scores are 0–100 evidence indicators. Persistence starts low and rises only when a later run matches the narrative at Jaccard 0.4 or higher.
+          Confidence = 0.30 × data completeness + 0.22 × breadth + 0.18 × persistence + 0.18 × feature agreement (mean pairwise cosine × 100) + 0.12 × metadata agreement.
+          It grades the evidence. It is not a probability of success, and price direction is not an input.
           Lifecycle begins at Birth. Emergence requires a second detection. Expansion requires a third detection, five members, and sustained breadth and momentum. A single noisy snapshot cannot skip a stage.
         </p>
       </section>

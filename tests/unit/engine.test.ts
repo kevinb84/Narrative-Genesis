@@ -12,6 +12,9 @@ import {
   volumeAcceleration,
 } from "@/lib/engine/math";
 import { canonicalize, memoPayload, reportFingerprint, sha256Hex } from "@/lib/solana/hash";
+import { dedupePools, screenPools, type ParsedPool } from "@/lib/coingecko/parse";
+import { freshness, returnWindowNote } from "@/lib/format";
+import { reconcileReturn } from "@/lib/market/reconcile";
 
 describe("returns and changes", () => {
   it("calculates price return only when both prices are positive", () => {
@@ -131,6 +134,26 @@ describe("scores and lifecycle", () => {
     expect(first.novelty).toBeGreaterThan(70);
   });
 
+  it("exposes confidence inputs whose weighted sum is the confidence score", () => {
+    const scores = scoreCluster({
+      poolAgeHours: 19,
+      bestHistoricalSimilarity: null,
+      volumeZ: 1,
+      relativeZ: 3,
+      memberCount: 4,
+      liquidityHhi: 0.6,
+      consecutiveDetections: 2,
+      dataQuality: 100,
+      meanPairwiseCosine: 0.8238,
+      metadataAgreement: 0.5,
+    });
+    const weights = scores.confidenceInputs.reduce((sum, item) => sum + item.weight, 0);
+    const total = scores.confidenceInputs.reduce((sum, item) => sum + item.value * item.weight, 0);
+    expect(weights).toBeCloseTo(1);
+    expect(scores.confidence).toBeCloseTo(total, 0);
+    expect(scores.confidenceInputs.find((item) => item.key === "metadata")?.value).toBe(50);
+  });
+
   it("holds a new cluster in birth and requires a repeat detection to emerge", () => {
     const first = nextLifecycle([], { breadth: 40, momentum: 70, memberCount: 3 });
     expect(first.stage).toBe("birth");
@@ -151,6 +174,82 @@ describe("scores and lifecycle", () => {
 
   it("measures jaccard membership overlap", () => {
     expect(jaccard(["a", "b", "c"], ["b", "c", "d"])).toBeCloseTo(0.5);
+  });
+});
+
+describe("freshness and return windows", () => {
+  const finished = "2026-12-13T00:00:00.000Z";
+  it("reads Fresh within 30 minutes and Stale after", () => {
+    expect(freshness(finished, "completed", Date.parse(finished) + 29 * 60_000).state).toBe("fresh");
+    expect(freshness(finished, "completed", Date.parse(finished) + 31 * 60_000).state).toBe("stale");
+    expect(freshness(finished, "failed").state).toBe("failed");
+    expect(freshness(null, null).state).toBe("empty");
+  });
+
+  it("marks a 24h return as since launch for a pool younger than a day", () => {
+    expect(returnWindowNote("2026-12-12T05:15:17Z", "2026-12-13T00:01:00Z")).toBe("since launch · pool 19h old");
+    expect(returnWindowNote("2026-12-10T05:15:17Z", "2026-12-13T00:01:00Z")).toBeNull();
+    expect(returnWindowNote(null, "2026-12-13T00:01:00Z")).toBeNull();
+  });
+});
+
+describe("return reconciliation", () => {
+  it("recomputes a launch-day return from the first hourly open", () => {
+    const beat = reconcileReturn({
+      reported: 54.59093,
+      snapshotPrice: 0.001398844130652,
+      observedAt: "2026-12-13T01:51:27.828Z",
+      poolCreatedAt: "2026-12-12T05:15:17Z",
+      candles: [
+        { candle_at: "2026-12-12T05:00:00Z", open: 0.0000251774349715187, close: 0.000402332045161284 },
+        { candle_at: "2026-12-13T01:00:00Z", open: 0.00139370236891679, close: 0.00142138806404845 },
+      ],
+    });
+    expect(beat.status).toBe("agrees");
+    expect(beat.recomputed).toBeCloseTo(54.56, 1);
+  });
+
+  it("flags a reported return that the candles do not support", () => {
+    const check = reconcileReturn({
+      reported: 10,
+      snapshotPrice: 1.1,
+      observedAt: "2026-12-13T01:00:00Z",
+      poolCreatedAt: "2026-12-01T00:00:00Z",
+      candles: [
+        { candle_at: "2026-12-12T01:00:00Z", close: 1 },
+        { candle_at: "2026-12-13T01:00:00Z", close: 1.1 },
+      ],
+    });
+    expect(check.recomputed).toBeCloseTo(0.1);
+    expect(check.status).toBe("diverges");
+  });
+
+  it("stays unchecked when a full day of candles is missing", () => {
+    const check = reconcileReturn({
+      reported: 0.2,
+      snapshotPrice: 1.2,
+      observedAt: "2026-12-13T01:00:00Z",
+      poolCreatedAt: "2026-12-01T00:00:00Z",
+      candles: [{ candle_at: "2026-12-13T00:00:00Z", close: 1.2 }],
+    });
+    expect(check.status).toBe("unchecked");
+  });
+});
+
+describe("pool screen", () => {
+  const pool = (address: string, liquidityUsd: number, volume: number, priceUsd: number | null) =>
+    ({ asset: { address }, liquidityUsd, volume: { h24: volume }, priceUsd }) as unknown as ParsedPool;
+
+  it("counts each exclusion once and keeps the deepest pool per token", () => {
+    const pools = [
+      pool("a", 50_000, 20_000, 1),
+      pool("a", 9_000, 20_000, 1),
+      pool("b", 1_000, 20_000, 1),
+      pool("c", 50_000, 100, 1),
+      pool("d", 50_000, 20_000, null),
+    ];
+    expect(screenPools(pools)).toEqual({ lowLiquidity: 1, lowVolume: 1, noPrice: 1, duplicateToken: 1 });
+    expect(dedupePools(pools)).toHaveLength(1);
   });
 });
 

@@ -4,15 +4,15 @@ import { formatTime } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-export default function ResearchIndex() {
-  const reports = listReports();
+export default async function ResearchIndex() {
+  const reports = await listReports();
   return (
     <div className="space-y-6">
       <header>
         <p className="kicker">AI research</p>
         <h1 className="mt-2 text-3xl font-medium">Reports a judge can read in one pass</h1>
         <p className="mt-2 max-w-2xl text-sm text-[#91a09f]">
-          Deterministic briefs restate engine output. AI reports are labeled separately and do not replace the scores.
+          Each report states the supporting evidence, what argues against it, other explanations, earlier stored clusters, and what would invalidate the discovery. An AI reading is labeled separately and cannot change the scores.
         </p>
       </header>
       {reports.length === 0 ? (

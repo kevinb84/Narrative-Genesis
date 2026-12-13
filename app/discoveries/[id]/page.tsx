@@ -1,18 +1,24 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActivityChart, ReturnChart } from "@/components/charts";
+import { RelationshipMap, type RelationshipEdge } from "@/components/relationship-map";
 import { GenerateReportButton } from "@/components/generate-report";
+import { parseJson } from "@/lib/db";
 import { getDiscovery } from "@/lib/db/read";
-import { formatPct, formatTime, formatUsd, stageLabel } from "@/lib/format";
+import { ConfidenceBreakdown } from "@/components/confidence-breakdown";
+import { ReturnCheckPanel } from "@/components/return-check";
+import type { ConfidenceInput } from "@/lib/engine/math";
+import { formatPct, formatTime, formatUsd, returnWindowNote, stageLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 export default async function DiscoveryDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const discovery = getDiscovery(id);
+  const discovery = await getDiscovery(id);
   if (!discovery) notFound();
   const evidence = discovery.evidence as {
-    edges?: Array<{ left: string; right: string; leftSymbol?: string; rightSymbol?: string; cosine: number }>;
+    edges?: RelationshipEdge[];
+    minCosine?: number;
     scores?: Record<string, string>;
     lifecycleReason?: string;
     sharedMetadata?: string[];
@@ -20,21 +26,8 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
     relationship?: string;
     benchmark?: string;
     meanCosine?: number;
+    confidenceInputs?: ConfidenceInput[];
   };
-  const edges = evidence.edges ?? [];
-  const palette = ["#8be4b4", "#b9a2ff", "#f3bd69", "#7ec8ff", "#f17d7d", "#e7f08a", "#ff9ecd"];
-  const nodes = discovery.assets.map((asset, index) => {
-    const angle = (Math.PI * 2 * index) / Math.max(discovery.assets.length, 1) - Math.PI / 2;
-    const radius = discovery.assets.length < 4 ? 90 : 150;
-    return {
-      ...asset,
-      x: 470 + Math.cos(angle) * radius,
-      y: 210 + Math.sin(angle) * (radius * 0.72),
-      color: palette[index % palette.length],
-    };
-  });
-  const byId = new Map(nodes.map((node) => [node.asset_id, node]));
-
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
@@ -66,50 +59,9 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
               Benchmark: {evidence.benchmark}.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {nodes.map((node) => (
-              <span key={node.asset_id} className="pill">
-                <i className="inline-block h-2 w-2 rounded-full" style={{ background: node.color }} />
-                {node.symbol}
-              </span>
-            ))}
-          </div>
         </div>
-        <svg viewBox="0 0 940 420" className="h-[300px] w-full">
-          {edges.map((edge) => {
-            const left = byId.get(edge.left);
-            const right = byId.get(edge.right);
-            if (!left || !right) return null;
-            const mx = (left.x + right.x) / 2;
-            const my = (left.y + right.y) / 2 - 36;
-            return (
-              <path
-                key={`${edge.left}-${edge.right}`}
-                d={`M ${left.x} ${left.y} Q ${mx} ${my} ${right.x} ${right.y}`}
-                fill="none"
-                stroke={left.color}
-                strokeOpacity={Math.max(0.28, edge.cosine)}
-                strokeWidth={1.2 + edge.cosine}
-              />
-            );
-          })}
-          {nodes.map((node) => (
-            <g key={node.asset_id}>
-              <circle cx={node.x} cy={node.y} r="22" fill="#0c1216" stroke={node.color} strokeWidth="2" />
-              <text x={node.x} y={node.y + 4} textAnchor="middle" fill="#f0f5f3" fontSize="10">
-                {node.symbol.slice(0, 7)}
-              </text>
-            </g>
-          ))}
-        </svg>
-        <div className="grid gap-2 border-t border-[#273238] p-3 sm:grid-cols-2 lg:grid-cols-4">
-          {nodes.map((node) => (
-            <div key={`${node.asset_id}-card`} className="rounded-xl border border-[#273238] px-3 py-2" style={{ borderTopColor: node.color, borderTopWidth: 2 }}>
-              <p className="text-sm font-medium">{node.symbol}</p>
-              <p className="num text-xs text-[#91a09f]">{formatUsd(node.liquidity_usd)} liquidity · {formatPct(node.return_24h)}</p>
-              <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-[#91a09f]">{node.membership_reason}</p>
-            </div>
-          ))}
+        <div className="px-5 pb-5">
+          <RelationshipMap members={discovery.assets} edges={evidence.edges ?? []} minCosine={evidence.minCosine ?? 0.62} framed={false} heading={false} />
         </div>
       </section>
       <aside className="panel space-y-4 p-4">
@@ -119,7 +71,7 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
           ["Momentum", discovery.momentum_score, "Volume acceleration and market-relative return."],
           ["Breadth", discovery.breadth_score, "How widely activity is spread across members."],
           ["Persistence", discovery.persistence_score, "Whether later runs rediscover the same cluster."],
-          ["Confidence", discovery.confidence_score, "Evidence quality. Not a probability of profit."],
+          ["Confidence", discovery.confidence_score, "Evidence quality from five weighted checks. Not a probability of success. Breakdown below."],
         ].map(([label, value, hint]) => (
           <div key={String(label)}>
             <div className="flex items-center justify-between text-sm">
@@ -168,7 +120,12 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
                   <div className="num text-xs text-[#91a09f]">{asset.token_address.slice(0, 6)}…{asset.token_address.slice(-4)}</div>
                 </td>
                 <td className="num">{formatUsd(asset.price_usd)}</td>
-                <td className={`num ${ (asset.return_24h ?? 0) < 0 ? "text-[#f17d7d]" : "text-[#8be4b4]"}`}>{formatPct(asset.return_24h)}</td>
+                <td className={`num ${(asset.return_24h ?? 0) < 0 ? "text-[#f17d7d]" : "text-[#8be4b4]"}`}>
+                  {formatPct(asset.return_24h)}
+                  {returnWindowNote(asset.pool_created_at, asset.observed_at) ? (
+                    <div className="text-[10px] font-normal text-[#f3bd69]">{returnWindowNote(asset.pool_created_at, asset.observed_at)}</div>
+                  ) : null}
+                </td>
                 <td className="num">{formatUsd(asset.volume_usd)}</td>
                 <td className="num">{formatUsd(asset.liquidity_usd)}</td>
                 <td className="max-w-xs text-sm text-[#91a09f]">{asset.membership_reason}</td>
@@ -178,10 +135,25 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
         </table>
       </section>
 
+      <ReturnCheckPanel assets={discovery.assets} candles={discovery.memberCandles} />
+
+      <ConfidenceBreakdown
+        source={{
+          confidence: discovery.confidence_score,
+          inputs: evidence.confidenceInputs ?? null,
+          dataQuality: discovery.data_quality_score,
+          breadth: discovery.breadth_score,
+          persistence: discovery.persistence_score,
+          meanCosine: evidence.meanCosine ?? null,
+        }}
+      />
+
       <section className="grid gap-4 lg:grid-cols-2">
         <div className="panel p-5">
           <h2 className="text-lg">24h returns inside the cluster</h2>
-          <p className="mb-2 mt-1 text-xs text-[#91a09f]">Window: CoinGecko 24h price change on the latest snapshot.</p>
+          <p className="mb-2 mt-1 text-xs text-[#91a09f]">
+            Window: CoinGecko 24h price change on the latest snapshot. For pools younger than 24h, the change is measured from launch.
+          </p>
           <ReturnChart data={discovery.assets.map((asset) => ({ symbol: asset.symbol, return24h: asset.return_24h }))} />
         </div>
         <div className="panel p-5">
@@ -270,8 +242,8 @@ export default async function DiscoveryDetail({ params }: { params: Promise<{ id
           <h2 className="text-lg">Lifecycle</h2>
           <ol className="mt-3 space-y-3 text-sm">
             {discovery.snapshots.map((snapshot) => {
-              const item = snapshot as { snapshot_at: string; lifecycle_stage: string; evidence: string | null };
-              const reason = item.evidence ? (JSON.parse(item.evidence) as { reason?: string }).reason : "";
+              const item = snapshot as { snapshot_at: string; lifecycle_stage: string; evidence: unknown };
+              const reason = parseJson<{ reason?: string }>(item.evidence, {}).reason ?? "";
               return (
                 <li key={item.snapshot_at}>
                   <span className="pill">{stageLabel(item.lifecycle_stage)}</span>

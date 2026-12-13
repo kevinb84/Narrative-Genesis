@@ -1,6 +1,6 @@
 "use client";
 
-import { Bar, BarChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 export function ReturnChart({
   data,
@@ -52,29 +52,6 @@ export function ActivityChart({
           />
           <Bar dataKey="acceleration" fill="#b9a2ff" maxBarSize={16} />
         </BarChart>
-      </ResponsiveContainer>
-    </div>
-  );
-}
-
-export function CloseChart({
-  data,
-}: {
-  data: Array<{ label: string; change: number }>;
-}) {
-  if (data.length < 2) return <p className="text-sm text-[#91a09f]">Not enough hourly closes for a line.</p>;
-  return (
-    <div className="h-52">
-      <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 12, right: 8, left: 0, bottom: 0 }}>
-          <XAxis dataKey="label" stroke="#91a09f" fontSize={11} tickLine={false} axisLine={false} minTickGap={28} />
-          <YAxis stroke="#91a09f" fontSize={11} tickLine={false} axisLine={false} unit="%" width={48} />
-          <Tooltip
-            contentStyle={{ background: "#10161a", border: "1px solid #273238", borderRadius: 12 }}
-            formatter={(value) => [`${Number(value).toFixed(1)}%`, "Change from first close"]}
-          />
-          <Line type="monotone" dataKey="change" stroke="#8be4b4" strokeWidth={2.4} dot={false} />
-        </LineChart>
       </ResponsiveContainer>
     </div>
   );

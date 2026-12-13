@@ -13,7 +13,7 @@ export async function POST(request: Request) {
     return jsonError("Invalid JSON.");
   }
   if (!body.reportId || !body.signature) return jsonError("reportId and signature are required.");
-  const report = getReport(body.reportId);
+  const report = await getReport(body.reportId);
   if (!report) return jsonError("Report not found.", 404);
   const canonical = (report.full_report as { canonical?: unknown }).canonical;
   if (!canonical) return jsonError("This report has no canonical payload to verify.", 422);
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
   const status = chain.confirmed && check.verified ? "confirmed" : chain.error ? "failed" : "mismatch";
   const id = crypto.randomUUID();
   const explorer = explorerTx(body.signature, network);
-  run(
+  await run(
     `INSERT INTO solana_receipts (
       id, report_id, content_hash, transaction_signature, network, wallet_address, explorer_url, created_at, status
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

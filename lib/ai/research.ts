@@ -1,5 +1,5 @@
 import { PROMPT_VERSION } from "@/lib/config";
-import { get, parseJson, run } from "@/lib/db";
+import { asJson, get, parseJson, run } from "@/lib/db";
 import { reportFingerprint, type CanonicalReport } from "@/lib/solana/hash";
 
 type AiDraft = {
@@ -15,7 +15,7 @@ export async function generateAiReport(discoveryId: string): Promise<{ ok: true;
   if (!key) {
     return { ok: false, error: "No OpenRouter key is configured. The evidence brief is still available." };
   }
-  const discovery = get<{
+  const discovery = await get<{
     id: string;
     narrative_id: string | null;
     title: string;
@@ -118,7 +118,7 @@ export async function generateAiReport(discoveryId: string): Promise<{ ok: true;
     ],
   };
   const finger = reportFingerprint(canonical);
-  run(
+  await run(
     `INSERT INTO research_reports (
       id, discovery_id, narrative_id, generated_at, model, prompt_version, summary, supporting_evidence,
       contradictory_evidence, historical_context, invalidation_conditions, confidence_explanation, full_report, content_hash
@@ -131,12 +131,12 @@ export async function generateAiReport(discoveryId: string): Promise<{ ok: true;
       model,
       PROMPT_VERSION,
       draft.summary,
-      JSON.stringify(members),
-      JSON.stringify(evidence.contradictory ?? []),
-      JSON.stringify({ note: "Historical context is taken from stored analogues, not from the model." }),
-      JSON.stringify(canonical.invalidation_conditions),
+      asJson(members),
+      asJson(evidence.contradictory ?? []),
+      asJson({ note: "Historical context is taken from stored analogues, not from the model." }),
+      asJson(canonical.invalidation_conditions),
       draft.confidence_explanation,
-      JSON.stringify({
+      asJson({
         kind: "ai-interpretation",
         canonical,
         interpretation: draft.interpretation,

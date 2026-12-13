@@ -1,10 +1,73 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import pg from "pg";
 
-type SqlValue = string | number | null;
+export type JsonParam = { readonly __json: string };
+export type SqlValue = string | number | null | JsonParam;
 
-let database: DatabaseSync | null = null;
+export function asJson(value: unknown): JsonParam {
+  return { __json: JSON.stringify(value ?? null) };
+}
+
+function isJsonParam(value: SqlValue | undefined): value is JsonParam {
+  return typeof value === "object" && value !== null && "__json" in value;
+}
+
+function loadLocalEnv() {
+  const file = path.join(process.cwd(), ".env.local");
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
+    const index = trimmed.indexOf("=");
+    const key = trimmed.slice(0, index);
+    if (process.env[key]) continue;
+    let value = trimmed.slice(index + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    process.env[key] = value;
+  }
+}
+
+pg.types.setTypeParser(20, (value) => Number(value));
+
+let pool: pg.Pool | null = null;
+
+function databaseUrl(): string {
+  loadLocalEnv();
+  return process.env.DATABASE_URL?.trim() ?? "";
+}
+
+export function databaseDriver(): "postgres" | "sqlite" {
+  return databaseUrl().startsWith("postgres") ? "postgres" : "sqlite";
+}
+
+function postgresPool(): pg.Pool {
+  if (pool) return pool;
+  const connectionString = databaseUrl();
+  const pooled = connectionString.includes("pooler.supabase.com");
+  pool = new pg.Pool({
+    connectionString,
+    max: pooled ? 1 : 3,
+    idleTimeoutMillis: pooled ? 5_000 : 10_000,
+    connectionTimeoutMillis: 15000,
+    ssl: connectionString.includes("supabase") ? { rejectUnauthorized: false } : undefined,
+  });
+  return pool;
+}
+
+type SqliteStatement = {
+  all(...params: Array<string | number | null>): unknown[];
+  run(...params: Array<string | number | null>): unknown;
+};
+
+type SqliteDatabase = {
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatement;
+};
+
+let database: SqliteDatabase | null = null;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS assets (
@@ -202,32 +265,97 @@ CREATE TABLE IF NOT EXISTS ingestion_runs (
 );
 `;
 
-export function db(): DatabaseSync {
+async function sqliteDb(): Promise<SqliteDatabase> {
   if (database) return database;
+  const { DatabaseSync } = (await import("node:sqlite")) as {
+    DatabaseSync: new (filename: string) => SqliteDatabase;
+  };
   const directory = path.join(process.cwd(), "data");
   fs.mkdirSync(directory, { recursive: true });
   const file = path.join(directory, "narrative-genesis.db");
-  database = new DatabaseSync(file);
-  database.exec("PRAGMA journal_mode = WAL;");
-  database.exec("PRAGMA foreign_keys = ON;");
-  database.exec(SCHEMA);
-  return database;
+  const opened = new DatabaseSync(file);
+  opened.exec("PRAGMA journal_mode = WAL;");
+  opened.exec("PRAGMA foreign_keys = ON;");
+  opened.exec(SCHEMA);
+  database = opened;
+  return opened;
 }
 
-export function all<T>(sql: string, params: SqlValue[] = []): T[] {
-  return db().prepare(sql).all(...params) as T[];
+function compile(sql: string, params: SqlValue[], postgres: boolean): { text: string; values: Array<string | number | null> } {
+  let out = "";
+  const values: Array<string | number | null> = [];
+  for (let i = 0; i < sql.length; i += 1) {
+    const char = sql[i];
+    if (char === "'") {
+      out += char;
+      i += 1;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            out += sql[i + 1];
+            i += 2;
+            continue;
+          }
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (char !== "?") {
+      out += char;
+      continue;
+    }
+    const castMatch = /^::([a-z_][a-z0-9_]*)/i.exec(sql.slice(i + 1));
+    if (castMatch) i += castMatch[0].length;
+    const param = params[values.length];
+    const json = isJsonParam(param);
+    values.push(json ? param.__json : (param ?? null));
+    const cast = postgres ? (json ? "::jsonb" : castMatch ? `::${castMatch[1] === "json" ? "jsonb" : castMatch[1]}` : "") : "";
+    out += postgres ? `$${values.length}${cast}` : "?";
+  }
+  return { text: out, values };
 }
 
-export function get<T>(sql: string, params: SqlValue[] = []): T | undefined {
-  return db().prepare(sql).get(...params) as T | undefined;
+function normalize<T>(row: Record<string, unknown>): T {
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    copy[key] = value instanceof Date ? value.toISOString() : value;
+  }
+  return copy as T;
 }
 
-export function run(sql: string, params: SqlValue[] = []) {
-  db().prepare(sql).run(...params);
+export async function all<T>(sql: string, params: SqlValue[] = []): Promise<T[]> {
+  if (databaseDriver() === "postgres") {
+    const compiled = compile(sql, params, true);
+    const result = await postgresPool().query(compiled.text, compiled.values);
+    return result.rows.map((row) => normalize<T>(row as Record<string, unknown>));
+  }
+  const compiled = compile(sql, params, false);
+  const rows = (await sqliteDb()).prepare(compiled.text).all(...compiled.values);
+  return rows as T[];
 }
 
-export function parseJson<T>(value: string | null | undefined, fallback: T): T {
-  if (!value) return fallback;
+export async function get<T>(sql: string, params: SqlValue[] = []): Promise<T | undefined> {
+  const rows = await all<T>(sql, params);
+  return rows[0];
+}
+
+export async function run(sql: string, params: SqlValue[] = []): Promise<void> {
+  if (databaseDriver() === "postgres") {
+    const compiled = compile(sql, params, true);
+    await postgresPool().query(compiled.text, compiled.values);
+    return;
+  }
+  const compiled = compile(sql, params, false);
+  (await sqliteDb()).prepare(compiled.text).run(...compiled.values);
+}
+
+export function parseJson<T>(value: unknown, fallback: T): T {
+  if (value == null || value === "") return fallback;
+  if (typeof value === "object") return value as T;
+  if (typeof value !== "string") return fallback;
   try {
     return JSON.parse(value) as T;
   } catch {

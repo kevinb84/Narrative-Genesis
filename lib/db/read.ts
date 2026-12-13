@@ -19,7 +19,7 @@ export type DiscoveryCard = {
   confidence: number | null;
 };
 
-export function listDiscoveries(sort = "newest"): DiscoveryCard[] {
+export async function listDiscoveries(sort = "newest"): Promise<DiscoveryCard[]> {
   const order =
     sort === "novelty"
       ? "d.novelty_score DESC"
@@ -30,7 +30,7 @@ export function listDiscoveries(sort = "newest"): DiscoveryCard[] {
           : sort === "breadth"
             ? "d.breadth_score DESC"
             : "d.detection_timestamp DESC";
-  const rows = all<{
+  const rows = await all<{
     id: string;
     narrative_id: string | null;
     title: string;
@@ -75,11 +75,11 @@ export function listDiscoveries(sort = "newest"): DiscoveryCard[] {
   }));
 }
 
-export function getOverview() {
-  const discoveries = listDiscoveries("newest");
-  const narratives = all<{ lifecycle_stage: string }>(`SELECT lifecycle_stage FROM narratives`);
+export async function getOverview() {
+  const discoveries = await listDiscoveries("newest");
+  const narratives = await all<{ lifecycle_stage: string }>(`SELECT lifecycle_stage FROM narratives`);
   const count = (stage: string) => narratives.filter((row) => row.lifecycle_stage === stage).length;
-  const latestRun = get<{
+  const latestRun = await get<{
     finished_at: string | null;
     status: string;
     assets_seen: number | null;
@@ -88,7 +88,7 @@ export function getOverview() {
     error: string | null;
   }>(`SELECT finished_at, status, assets_seen, pools_seen, coverage, error FROM ingestion_runs ORDER BY started_at DESC LIMIT 1`);
   const coverage = parseJson<Record<string, unknown>>(latestRun?.coverage, {});
-  const features = all<{
+  const features = await all<{
     symbol: string;
     name: string;
     anomaly_json: string | null;
@@ -106,14 +106,13 @@ export function getOverview() {
      WHERE f.calculated_at = (SELECT MAX(calculated_at) FROM asset_features)
      ORDER BY f.volume_acceleration DESC`,
   );
-  const snapshots = all<{ snapshot_at: string; lifecycle_stage: string; breadth: number }>(
+  const snapshots = await all<{ snapshot_at: string; lifecycle_stage: string; breadth: number }>(
     `SELECT snapshot_at, lifecycle_stage, breadth FROM lifecycle_snapshots ORDER BY snapshot_at ASC`,
   );
-  const memberSymbols = new Set(
-    all<{ symbol: string }>(
-      `SELECT a.symbol FROM narrative_assets na JOIN assets a ON a.id = na.asset_id WHERE na.membership_status = 'active'`,
-    ).map((row) => row.symbol),
+  const memberRows = await all<{ symbol: string }>(
+    `SELECT a.symbol FROM narrative_assets na JOIN assets a ON a.id = na.asset_id WHERE na.membership_status = 'active'`,
   );
+  const memberSymbols = new Set(memberRows.map((row) => row.symbol));
   return {
     methodologyVersion: METHODOLOGY_VERSION,
     discoveries,
@@ -144,13 +143,13 @@ export function getOverview() {
       return24h: row.return_24h,
     })),
     snapshots,
-    assetCount: get<{ n: number }>(`SELECT COUNT(*) AS n FROM assets`)?.n ?? 0,
-    poolCount: get<{ n: number }>(`SELECT COUNT(*) AS n FROM pools WHERE is_active = 1`)?.n ?? 0,
+    assetCount: (await get<{ n: number }>(`SELECT COUNT(*) AS n FROM assets`))?.n ?? 0,
+    poolCount: (await get<{ n: number }>(`SELECT COUNT(*) AS n FROM pools WHERE is_active = TRUE`))?.n ?? 0,
   };
 }
 
-export function getDiscovery(id: string) {
-  const row = get<{
+export async function getDiscovery(id: string) {
+  const row = await get<{
     id: string;
     narrative_id: string | null;
     title: string;
@@ -176,7 +175,7 @@ export function getDiscovery(id: string) {
   );
   if (!row) return null;
   const assets = row.narrative_id
-    ? all<{
+    ? await all<{
         asset_id: string;
         symbol: string;
         name: string;
@@ -190,14 +189,18 @@ export function getDiscovery(id: string) {
         observed_at: string | null;
         return_24h: number | null;
         volume_acceleration: number | null;
+        vector_json: unknown;
+        pool_metadata: unknown;
       }>(
         `SELECT na.asset_id, a.symbol, a.name, a.token_address, a.image_url, na.membership_score, na.membership_reason,
-                o.price_usd, o.volume_usd, o.liquidity_usd, o.observed_at, f.return_24h, f.volume_acceleration
+                o.price_usd, o.volume_usd, o.liquidity_usd, o.observed_at, f.return_24h, f.volume_acceleration, f.vector_json,
+                p.metadata AS pool_metadata
          FROM narrative_assets na
          JOIN assets a ON a.id = na.asset_id
          LEFT JOIN market_observations o ON o.id = (
            SELECT id FROM market_observations m WHERE m.asset_id = a.id ORDER BY m.observed_at DESC LIMIT 1
          )
+         LEFT JOIN pools p ON p.id = o.pool_id
          LEFT JOIN asset_features f ON f.id = (
            SELECT id FROM asset_features WHERE asset_id = a.id ORDER BY calculated_at DESC LIMIT 1
          )
@@ -206,16 +209,16 @@ export function getDiscovery(id: string) {
         [row.narrative_id],
       )
     : [];
-  const analogues = all(
+  const analogues = await all(
     `SELECT * FROM historical_analogues WHERE discovery_id = ? ORDER BY similarity_score DESC`,
     [id],
   );
-  const reports = all(
+  const reports = await all(
     `SELECT id, model, generated_at, summary, content_hash FROM research_reports WHERE discovery_id = ? ORDER BY generated_at DESC`,
     [id],
   );
   const candles = assets[0]
-    ? all<{ candle_at: string; close: number | null; volume_usd: number | null }>(
+    ? await all<{ candle_at: string; close: number | null; volume_usd: number | null }>(
         `SELECT c.candle_at, c.close, c.volume_usd FROM ohlcv_candles c
          JOIN pools p ON p.id = c.pool_id
          WHERE p.asset_id = ? AND c.timeframe = 'hour'
@@ -223,8 +226,27 @@ export function getDiscovery(id: string) {
         [assets[0].asset_id],
       )
     : [];
+  const memberIds = assets.map((asset) => asset.asset_id);
+  const memberPlaceholders = memberIds.map(() => "?").join(", ");
+  const memberCandles = memberIds.length
+    ? await all<{ asset_id: string; candle_at: string; open: number | null; close: number | null; volume_usd: number | null }>(
+        `SELECT p.asset_id, c.candle_at, c.open, c.close, c.volume_usd FROM ohlcv_candles c
+         JOIN pools p ON p.id = c.pool_id
+         WHERE c.timeframe = 'hour' AND p.asset_id IN (${memberPlaceholders})
+         ORDER BY c.candle_at ASC`,
+        memberIds,
+      )
+    : [];
+  const liquidityTrend = memberIds.length
+    ? await all<{ observed_at: string; liquidity_usd: number | null; members: number }>(
+        `SELECT observed_at, SUM(liquidity_usd) AS liquidity_usd, COUNT(*) AS members
+         FROM market_observations WHERE asset_id IN (${memberPlaceholders})
+         GROUP BY observed_at ORDER BY observed_at ASC`,
+        memberIds,
+      )
+    : [];
   const snapshots = row.narrative_id
-    ? all(
+    ? await all(
         `SELECT snapshot_at, lifecycle_stage, breadth, momentum, volume, liquidity, persistence, confidence, evidence
          FROM lifecycle_snapshots WHERE narrative_id = ? ORDER BY snapshot_at ASC`,
         [row.narrative_id],
@@ -234,16 +256,22 @@ export function getDiscovery(id: string) {
     ...row,
     evidence: parseJson<Record<string, unknown>>(row.evidence, {}),
     limitations: parseJson<string[]>(row.limitations, []),
-    assets,
+    assets: assets.map(({ vector_json, pool_metadata, ...asset }) => ({
+      ...asset,
+      pool_created_at: parseJson<{ pool_created_at?: string }>(pool_metadata, {}).pool_created_at ?? null,
+      vector: parseJson<Array<number | null>>(vector_json, []).slice(0, 8),
+    })),
     analogues,
     reports,
     candles,
+    memberCandles,
+    liquidityTrend,
     snapshots,
   };
 }
 
-export function listNarratives() {
-  return all<{
+export async function listNarratives() {
+  return await all<{
     id: string;
     name: string;
     proposed_label: string;
@@ -263,26 +291,26 @@ export function listNarratives() {
   );
 }
 
-export function getNarrative(id: string) {
-  const narrative = get(`SELECT * FROM narratives WHERE id = ?`, [id]);
+export async function getNarrative(id: string) {
+  const narrative = await get(`SELECT * FROM narratives WHERE id = ?`, [id]);
   if (!narrative) return null;
-  const assets = all(
+  const assets = await all(
     `SELECT na.*, a.symbol, a.name, a.token_address, o.price_usd, o.volume_usd, o.liquidity_usd, o.observed_at
      FROM narrative_assets na JOIN assets a ON a.id = na.asset_id
      LEFT JOIN market_observations o ON o.id = (SELECT id FROM market_observations m WHERE m.asset_id = a.id ORDER BY observed_at DESC LIMIT 1)
      WHERE na.narrative_id = ? ORDER BY na.membership_status, o.liquidity_usd DESC`,
     [id],
   );
-  const snapshots = all(`SELECT * FROM lifecycle_snapshots WHERE narrative_id = ? ORDER BY snapshot_at ASC`, [id]);
-  const discovery = get<{ id: string }>(
+  const snapshots = await all(`SELECT * FROM lifecycle_snapshots WHERE narrative_id = ? ORDER BY snapshot_at ASC`, [id]);
+  const discovery = await get<{ id: string }>(
     `SELECT id FROM discoveries WHERE narrative_id = ? ORDER BY detection_timestamp DESC LIMIT 1`,
     [id],
   );
   return { narrative, assets, snapshots, discoveryId: discovery?.id ?? null };
 }
 
-export function listReports() {
-  return all<{
+export async function listReports() {
+  return await all<{
     id: string;
     discovery_id: string;
     model: string;
@@ -297,8 +325,8 @@ export function listReports() {
   );
 }
 
-export function getReport(id: string) {
-  const report = get<{
+export async function getReport(id: string) {
+  const report = await get<{
     id: string;
     discovery_id: string;
     narrative_id: string | null;
@@ -321,12 +349,18 @@ export function getReport(id: string) {
     [id],
   );
   if (!report) return null;
-  const receipt = get(
+  const receipt = await get(
     `SELECT * FROM solana_receipts WHERE report_id = ? ORDER BY created_at DESC LIMIT 1`,
     [id],
   );
+  const storedAnalogues = await all(
+    `SELECT similarity_score, outcome, observed_duration, supporting_features, limitations, comparison_method
+     FROM historical_analogues WHERE discovery_id = ? ORDER BY similarity_score DESC`,
+    [report.discovery_id],
+  );
   return {
     ...report,
+    storedAnalogues,
     supporting_evidence: parseJson(report.supporting_evidence, []),
     contradictory_evidence: parseJson(report.contradictory_evidence, []),
     historical_context: parseJson(report.historical_context, []),

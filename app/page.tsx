@@ -1,9 +1,19 @@
 import Link from "next/link";
-import { Activity, Calendar, Sparkles, Star, Wallet } from "lucide-react";
+import { Activity, Calendar, Sparkles, Star } from "lucide-react";
 import { RefreshButton } from "@/components/refresh-button";
-import { ActivityChart, CloseChart } from "@/components/charts";
-import { getDiscovery, getOverview, type DiscoveryCard } from "@/lib/db/read";
-import { formatAgo, formatPct, formatTime, formatUsd, stageLabel } from "@/lib/format";
+import { ActivityChart } from "@/components/charts";
+import { MarketPanel } from "@/components/market-panel";
+import { RelationshipMap, type RelationshipEdge } from "@/components/relationship-map";
+import { ReceiptPublisher, type StoredReceipt } from "@/components/receipt-publisher";
+import { readResearch, ResearchDocument } from "@/components/research-document";
+import { ConfidenceBreakdown } from "@/components/confidence-breakdown";
+import { ReturnCheckPanel } from "@/components/return-check";
+import { DiscoveryFunnel, type FunnelCoverage } from "@/components/discovery-funnel";
+import { FreshnessIndicator } from "@/components/freshness-badge";
+import { getDiscovery, getOverview, getReport, type DiscoveryCard } from "@/lib/db/read";
+import type { ConfidenceInput } from "@/lib/engine/math";
+import { formatAgo, formatPct, formatTime, formatUsd, returnWindowNote, stageLabel, windowNotes } from "@/lib/format";
+import { solanaConfig, verifyCanonical } from "@/lib/solana/verify";
 
 export const dynamic = "force-dynamic";
 
@@ -23,58 +33,40 @@ function scoreLabel(value: number | null | undefined) {
 }
 
 export default async function OverviewPage() {
-  const initial = getOverview();
+  const initial = await getOverview();
   if (initial.assetCount === 0 && initial.latestRun?.status !== "failed") {
     await runPipelineSafe();
   }
-  const data = getOverview();
-  const coverage = data.coverage as {
+  const data = await getOverview();
+  const coverage = data.coverage as FunnelCoverage & {
     limitations?: string[];
     historicalNote?: string;
     benchmarkReturn24h?: number | null;
   };
   const topCard = pickTop(data.discoveries);
-  const top = topCard ? getDiscovery(topCard.id) : null;
-  const report = top?.reports[0] as { id: string; model: string; summary: string } | undefined;
+  const top = topCard ? await getDiscovery(topCard.id) : null;
+  const reportCard = top?.reports[0] as { id: string; model: string; summary: string } | undefined;
+  const fullReport = reportCard ? await getReport(reportCard.id) : null;
+  const brief = fullReport ? readResearch(fullReport) : null;
   const evidence = (top?.evidence ?? {}) as {
     lifecycleReason?: string;
     sharedMetadata?: string[];
     contradictory?: string[];
     meanCosine?: number;
+    edges?: RelationshipEdge[];
+    minCosine?: number;
+    confidenceInputs?: ConfidenceInput[];
+    dataWarnings?: string[];
   };
-  const lead = top?.assets[0];
-  const base = top?.candles.find((candle) => candle.close)?.close ?? null;
-  const line = base
-    ? top!.candles
-        .filter((candle) => candle.close)
-        .map((candle) => ({
-          label: new Date(candle.candle_at).toLocaleTimeString("en-US", { hour: "numeric", timeZone: "UTC" }),
-          change: Number((((candle.close! - base) / base) * 100).toFixed(2)),
-        }))
-    : [];
-  const lastChange = line.at(-1)?.change ?? null;
-  const stageWord =
-    top?.lifecycle_stage === "emergence"
-      ? "emerging"
-      : top?.lifecycle_stage === "birth"
-        ? "forming"
-        : top?.lifecycle_stage === "expansion"
-          ? "expanding"
-          : top?.lifecycle_stage === "saturation"
-            ? "maturing"
-            : top?.lifecycle_stage === "decay"
-              ? "fading"
-              : "waiting";
+  const warnings = evidence.dataWarnings ?? derivedWarnings(top?.assets ?? []);
+  const memberNames = (top?.assets ?? []).slice(0, 4).map((asset) => asset.symbol);
+  const memberCount = top?.assets.length ?? topCard?.assetCount ?? 0;
+  const explanation =
+    evidence.lifecycleReason ||
+    top?.description ||
+    "No cluster has passed the similarity, breadth, and concentration rules yet.";
   const confidence = top?.confidence_score ?? null;
   const ring = confidence === null ? 0 : Math.max(0, Math.min(100, confidence));
-  const nodes = (top?.assets ?? []).slice(0, 8).map((asset, index, list) => {
-    const angle = (Math.PI * 2 * index) / Math.max(list.length, 1) - Math.PI / 2;
-    return {
-      ...asset,
-      x: 150 + Math.cos(angle) * 98,
-      y: 118 + Math.sin(angle) * 78,
-    };
-  });
 
   return (
     <div className="space-y-4">
@@ -85,15 +77,30 @@ export default async function OverviewPage() {
             <path d="M10 14h22M8 21h22M12 28h22" stroke="#8be4b4" strokeWidth="2.4" strokeLinecap="round" />
           </svg>
         </div>
-          <div className="relative z-10 grid gap-6 lg:grid-cols-[1fr_240px]">
-          <div className="max-w-xl">
-            <p className="mb-3 text-xs uppercase tracking-[0.16em] text-[#8be4b4]">Discover the cluster. Read the evidence. Verify it on Solana.</p>
-            <h1 className="text-3xl font-medium tracking-tight sm:text-4xl">
-              A cluster is <span className="text-[#8be4b4]">{stageWord}</span>.
+          <div className="relative z-10 grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_220px]">
+          <div className="min-w-0 max-w-2xl">
+            <FreshnessIndicator finishedAt={data.latestRun?.finished_at ?? null} status={data.latestRun?.status ?? null} />
+            <h1 className="text-4xl font-medium tracking-tight sm:text-5xl">
+              {top ? (
+                <>
+                  The market is moving. <span className="text-[#8be4b4]">We found the connection.</span>
+                </>
+              ) : (
+                <>The market is moving. <span className="text-[#91a09f]">No connection has cleared the rules yet.</span></>
+              )}
             </h1>
-            <p className="mt-3 max-w-lg text-sm leading-6 text-[#c5d0ce]">
-              {top?.description ?? "No cluster has passed the similarity, breadth, and concentration rules yet."}
-            </p>
+            {top ? (
+              <div className="mt-5 max-w-xl rounded-2xl border border-[#273238] bg-[#0b1014]/80 p-4">
+                <p className="text-xs uppercase tracking-[0.14em] text-[#b9a2ff]">{stageLabel(top.lifecycle_stage)}</p>
+                <p className="mt-1 text-lg font-medium">{top.title}</p>
+                <p className="mt-2 text-sm leading-6 text-[#c5d0ce]">{explanation}</p>
+                <p className="mt-3 text-xs text-[#91a09f]">
+                  {`${memberCount} asset${memberCount === 1 ? "" : "s"}${memberNames.length ? ` · ${memberNames.join(", ")}` : ""}${typeof evidence.meanCosine === "number" ? ` · mean similarity ${evidence.meanCosine.toFixed(2)}` : ""}`}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-3 max-w-lg text-sm leading-6 text-[#c5d0ce]">{explanation}</p>
+            )}
             <div className="mt-5 flex flex-wrap items-center gap-3">
               {top ? (
                 <Link className="btn solid" href={`/discoveries/${top.id}`}>
@@ -105,7 +112,7 @@ export default async function OverviewPage() {
             </div>
           </div>
           <div className="panel p-4">
-            <p className="text-xs text-[#91a09f]">Confidence score</p>
+            <p className="text-xs text-[#91a09f]">Confidence · evidence quality</p>
             <div className="mt-1 flex items-center gap-3">
               <p className="num whitespace-nowrap text-4xl font-medium">
                 {scoreLabel(confidence)}
@@ -126,7 +133,14 @@ export default async function OverviewPage() {
                 />
               </svg>
             </div>
-            <p className="mt-1 text-[11px] leading-4 text-[#91a09f]">Evidence indicator for the lead cluster. Not a probability.</p>
+            <p className="mt-1 text-[11px] leading-4 text-[#91a09f]">
+              Weighted sum of five evidence checks. Not a probability of success.
+            </p>
+            {top ? (
+              <a href="#confidence" className="mt-2 inline-block text-[11px] text-[#8be4b4]">
+                See the calculation ↓
+              </a>
+            ) : null}
           </div>
         </div>
       </section>
@@ -142,7 +156,7 @@ export default async function OverviewPage() {
           ["Active discoveries", data.discoveries.length, Activity],
           ["New in 24h", data.newCount, Calendar],
           ["Emerging", data.stages.emergence, Star],
-          ["Assets monitored", data.assetCount, Sparkles],
+          ["Eligible in latest run", coverage.eligibleAssets ?? data.latestRun?.assets_seen ?? 0, Sparkles],
         ].map(([label, value, Icon]) => {
           const Glyph = Icon as typeof Activity;
           return (
@@ -157,6 +171,21 @@ export default async function OverviewPage() {
           );
         })}
       </section>
+
+      {top ? (
+        <MarketPanel
+          members={top.assets}
+          candles={top.memberCandles}
+          liquidity={top.liquidityTrend}
+          benchmark={coverage.benchmarkReturn24h ?? null}
+        />
+      ) : (
+        <section className="panel p-5">
+          <h2 className="mb-2 text-sm font-medium">Market evidence</h2>
+          <p className="mb-2 text-[11px] text-[#91a09f]">No cluster yet. Volume acceleration across the stored universe:</p>
+          <ActivityChart data={data.activity} />
+        </section>
+      )}
 
       <section className="grid gap-3 xl:grid-cols-[1.15fr_0.85fr]">
         <article className="panel relative overflow-hidden p-5">
@@ -247,7 +276,12 @@ export default async function OverviewPage() {
                     <div className="text-xs text-[#91a09f]">{asset.name}</div>
                   </td>
                   <td className="num">{formatUsd(asset.price_usd)}</td>
-                  <td className={`num ${(asset.return_24h ?? 0) < 0 ? "text-[#f17d7d]" : "text-[#8be4b4]"}`}>{formatPct(asset.return_24h)}</td>
+                  <td className={`num ${(asset.return_24h ?? 0) < 0 ? "text-[#f17d7d]" : "text-[#8be4b4]"}`}>
+                    {formatPct(asset.return_24h)}
+                    {returnWindowNote(asset.pool_created_at, asset.observed_at) ? (
+                      <div className="text-[10px] font-normal text-[#f3bd69]">{returnWindowNote(asset.pool_created_at, asset.observed_at)}</div>
+                    ) : null}
+                  </td>
                   <td className="num">{formatUsd(asset.liquidity_usd)}</td>
                   <td className="max-w-sm text-xs text-[#91a09f]">{asset.membership_reason}</td>
                 </tr>
@@ -257,108 +291,84 @@ export default async function OverviewPage() {
         ) : (
           <p className="px-5 py-4 text-sm text-[#91a09f]">No cluster members are stored yet.</p>
         )}
+        {warnings.length > 0 ? (
+          <div className="mx-5 mb-4 mt-1 rounded-xl border border-[#5a4526] bg-[#1d170e] p-3 text-xs leading-5 text-[#f3bd69]">
+            <p className="font-medium">Return window and outlier checks</p>
+            <ul className="mt-1 list-disc pl-5">
+              {warnings.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </section>
 
-      <section className="grid gap-3 xl:grid-cols-[1.05fr_0.9fr_0.85fr]">
-        <article className="panel p-5">
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-sm font-medium">Market evidence</h2>
-            {lastChange !== null ? <span className="num text-sm text-[#8be4b4]">{lastChange > 0 ? "+" : ""}{lastChange.toFixed(1)}%</span> : null}
-          </div>
-          <p className="mb-2 text-[11px] leading-4 text-[#91a09f]">
-            {lead
-              ? `${lead.symbol} hourly close versus its first stored bar. This is not Solana's price. Universe median 24h return ${formatPct(coverage.benchmarkReturn24h)}.`
-              : "No hourly candles stored for the lead asset."}
-          </p>
-          {line.length > 1 ? (
-            <CloseChart data={line} />
-          ) : (
-            <ActivityChart data={data.activity} />
-          )}
-        </article>
+      {top && top.assets.length > 0 ? <ReturnCheckPanel assets={top.assets} candles={top.memberCandles} /> : null}
 
-        <article className="panel p-5">
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-sm font-medium">Asset relationship map</h2>
-            {top ? (
-              <Link href={`/discoveries/${top.id}`} className="text-xs text-[#8be4b4]">
-                View details →
-              </Link>
-            ) : null}
-          </div>
-          {nodes.length === 0 ? (
-            <p className="text-sm text-[#91a09f]">No cluster members to map.</p>
-          ) : (
-            <svg viewBox="0 0 300 230" className="h-56 w-full">
-              {nodes.map((node) => (
-                <line key={node.asset_id} x1="150" y1="118" x2={node.x} y2={node.y} stroke="#3d4c52" />
-              ))}
-              <circle cx="150" cy="118" r="26" fill="#10241c" stroke="#8be4b4" />
-              <text x="150" y="122" textAnchor="middle" fill="#8be4b4" fontSize="11">
-                {(top?.title ?? "Cluster").slice(0, 8)}
-              </text>
-              {nodes.map((node) => (
-                <g key={`${node.asset_id}-n`}>
-                  <circle cx={node.x} cy={node.y} r="16" fill="#151c28" stroke="#b9a2ff" />
-                  <text x={node.x} y={node.y + 4} textAnchor="middle" fill="#f0f5f3" fontSize="8">
-                    {node.symbol.slice(0, 6)}
-                  </text>
-                </g>
-              ))}
-            </svg>
-          )}
-          <p className="text-[11px] text-[#91a09f]">Lines are stored cluster membership, drawn from the latest feature run.</p>
-        </article>
+      {top ? (
+        <ConfidenceBreakdown
+          source={{
+            confidence: top.confidence_score,
+            inputs: evidence.confidenceInputs ?? null,
+            dataQuality: top.data_quality_score,
+            breadth: top.breadth_score,
+            persistence: top.persistence_score,
+            meanCosine: evidence.meanCosine ?? null,
+          }}
+        />
+      ) : null}
 
+      <DiscoveryFunnel
+        coverage={coverage}
+        leadMembers={top?.assets.length ?? 0}
+        leadTitle={top?.title ?? null}
+        storedAssets={data.assetCount}
+      />
+
+      {top && top.assets.length > 0 ? (
+        <RelationshipMap members={top.assets} edges={evidence.edges ?? []} minCosine={evidence.minCosine ?? 0.62} />
+      ) : null}
+
+      {fullReport && brief ? (
+        <section className="panel p-5 sm:p-6">
+          <ResearchDocument brief={brief} compact windowNotes={windowNotes(top?.assets ?? [])} />
+          <Link className="btn solid mt-5 inline-flex" href={`/research/${fullReport.id}`}>
+            Open the full research report →
+          </Link>
+        </section>
+      ) : (
         <article className="panel p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium">Research insight</h2>
-            <span className="pill violet">{report ? report.model : "No AI report"}</span>
-          </div>
-          <p className="mt-3 text-sm leading-6 text-[#d5dedc]">
-            {report?.summary ??
-              "The quantitative scores stand on their own. Generate an interpretation when you want a written reading of this evidence. It cannot change the scores."}
+          <h2 className="text-sm font-medium">Research brief</h2>
+          <p className="mt-3 text-sm leading-6 text-[#91a09f]">
+            The quantitative scores stand on their own. A brief is written after a cluster is stored. It restates the evidence and cannot change the scores.
           </p>
-          <ul className="mt-3 space-y-1 text-sm text-[#8be4b4]">
-            <li>{top ? `${top.assets.length} member assets` : "No members"}</li>
-            <li>Confidence {scoreLabel(top?.confidence_score)} · novelty {scoreLabel(top?.novelty_score)}</li>
-            <li>Momentum {scoreLabel(top?.momentum_score)} · breadth {scoreLabel(top?.breadth_score)}</li>
-          </ul>
-          {(evidence.contradictory ?? []).slice(0, 2).map((item) => (
-            <p key={item} className="mt-2 text-xs text-[#f3bd69]">
-              {item}
-            </p>
-          ))}
-          {report ? (
-            <Link className="btn solid mt-4 inline-flex" href={`/research/${report.id}`}>
-              View full research report →
-            </Link>
-          ) : top ? (
+          {top ? (
             <Link className="btn mt-4 inline-flex" href={`/discoveries/${top.id}`}>
-              Open discovery to generate
+              Open discovery
             </Link>
           ) : null}
         </article>
-      </section>
+      )}
 
-      <section className="panel flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-        <div className="flex items-center gap-3">
-          <span className="grid h-9 w-9 place-items-center rounded-full bg-[#12382c] text-[#8be4b4]">
-            <Wallet size={16} />
-          </span>
-          <div>
-            <p className="text-sm">Verify this research on Solana</p>
-            <p className="text-xs text-[#91a09f]">A wallet-signed memo of the report fingerprint. The app never asks for a seed phrase.</p>
-          </div>
-        </div>
-        {report ? (
-          <Link className="text-sm text-[#8be4b4]" href={`/research/${report.id}`}>
-            Open receipt
-          </Link>
-        ) : (
-          <p className="text-xs text-[#91a09f]">Use Connect Wallet in the top bar, then sign the report.</p>
-        )}
-      </section>
+      {fullReport ? (
+        <ReceiptPublisher
+          reportId={fullReport.id}
+          sha256={fullReport.content_hash}
+          network={solanaConfig().network}
+          preparedAt={fullReport.generated_at}
+          receipt={(fullReport.receipt as StoredReceipt | null) ?? null}
+          fingerprintMatches={
+            fullReport.full_report.canonical
+              ? verifyCanonical(fullReport.full_report.canonical, fullReport.content_hash, null).hashMatchesStored
+              : null
+          }
+        />
+      ) : (
+        <section className="panel p-5">
+          <p className="kicker">Genesis Research Receipts</p>
+          <p className="mt-2 text-sm text-[#91a09f]">A receipt can be signed after a research brief is stored.</p>
+        </section>
+      )}
 
       <section className="grid gap-3 lg:grid-cols-[1fr_1fr]">
         <article className="panel p-5">
@@ -382,7 +392,7 @@ export default async function OverviewPage() {
         <article className="panel p-5">
           <h2 className="text-sm font-medium">Data coverage</h2>
           <p className="mt-2 text-xs text-[#91a09f]">
-            Solana · {data.assetCount} assets · {data.poolCount} pools · last ingestion {formatTime(data.latestRun?.finished_at)} · method {data.methodologyVersion}
+            {`Solana · ${coverage.eligibleAssets ?? data.latestRun?.assets_seen ?? 0} eligible assets in the latest run (${data.assetCount} stored overall) · last ingestion ${formatTime(data.latestRun?.finished_at)} · method ${data.methodologyVersion}`}
           </p>
           <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-[#91a09f]">
             {(coverage.limitations ?? ["No ingestion coverage has been recorded yet."]).map((item) => (
@@ -404,6 +414,24 @@ export default async function OverviewPage() {
       </section>
     </div>
   );
+}
+
+function derivedWarnings(
+  assets: Array<{ symbol: string; return_24h: number | null; pool_created_at: string | null; observed_at: string | null }>,
+): string[] {
+  return assets.flatMap((asset) => {
+    const out: string[] = [];
+    const note = returnWindowNote(asset.pool_created_at, asset.observed_at);
+    if (note && asset.return_24h !== null) {
+      out.push(`${asset.symbol}'s 24h change is measured ${note.replace(" · ", ", ")}, not across a full day.`);
+    }
+    if (asset.return_24h !== null && Math.abs(asset.return_24h) >= 10) {
+      out.push(
+        `${asset.symbol}'s 24h change is ${(asset.return_24h * 100).toFixed(0)}%. Robust z-scores are clipped at ±3, so this outlier cannot outweigh the other features.`,
+      );
+    }
+    return out;
+  });
 }
 
 async function runPipelineSafe() {

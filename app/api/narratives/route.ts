@@ -3,6 +3,6 @@ import { jsonOk } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
-export function GET() {
-  return jsonOk(listNarratives());
+export async function GET() {
+  return jsonOk(await listNarratives());
 }

@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
-  const receipt = get<{
+  const receipt = await get<{
     id: string;
     report_id: string;
     content_hash: string;
@@ -17,7 +17,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     explorer_url: string | null;
   }>(`SELECT * FROM solana_receipts WHERE id = ?`, [id]);
   if (!receipt) return jsonError("Receipt not found.", 404);
-  const report = getReport(receipt.report_id);
+  const report = await getReport(receipt.report_id);
   if (!report) return jsonError("Report missing for this receipt.", 404);
   const canonical = (report.full_report as { canonical?: unknown }).canonical;
   if (!canonical || !receipt.transaction_signature) {

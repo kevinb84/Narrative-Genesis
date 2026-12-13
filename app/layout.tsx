@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Shell } from "@/components/shell";
 import { Providers } from "@/components/providers";
 import { getOverview } from "@/lib/db/read";
-import { formatAgo } from "@/lib/format";
 import { solanaConfig } from "@/lib/solana/verify";
 import "./globals.css";
 
@@ -12,9 +11,9 @@ export const metadata: Metadata = {
   icons: { icon: "/logo.png" },
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const overview = getOverview();
-  const live = overview.latestRun?.status === "completed" && !overview.stale;
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const overview = await getOverview();
+  const lastRun = overview.latestRun;
   return (
     <html lang="en">
       <head>
@@ -28,9 +27,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <Providers endpoint={solanaConfig().rpc}>
           <Shell
             discoveryCount={overview.discoveries.length}
-            live={live}
-            updatedLabel={formatAgo(overview.latestRun?.finished_at)}
-            poolCount={overview.poolCount}
+            finishedAt={lastRun?.finished_at ?? null}
+            runStatus={lastRun?.status ?? null}
+            poolCount={lastRun?.pools_seen ?? 0}
+            renderedAt={Date.now()}
           >
             {children}
           </Shell>

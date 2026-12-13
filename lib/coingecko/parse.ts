@@ -209,3 +209,18 @@ export function dedupePools(pools: ParsedPool[]): ParsedPool[] {
   }
   return [...byAsset.values()];
 }
+
+export type PoolScreen = { lowLiquidity: number; lowVolume: number; noPrice: number; duplicateToken: number };
+
+export function screenPools(pools: ParsedPool[]): PoolScreen {
+  const screen: PoolScreen = { lowLiquidity: 0, lowVolume: 0, noPrice: 0, duplicateToken: 0 };
+  let passed = 0;
+  for (const pool of pools) {
+    if ((pool.liquidityUsd ?? 0) < CONFIG.minLiquidityUsd) screen.lowLiquidity += 1;
+    else if ((pool.volume.h24 ?? 0) < CONFIG.minVolume24hUsd) screen.lowVolume += 1;
+    else if (pool.priceUsd === null || pool.priceUsd <= 0) screen.noPrice += 1;
+    else passed += 1;
+  }
+  screen.duplicateToken = passed - dedupePools(pools).length;
+  return screen;
+}

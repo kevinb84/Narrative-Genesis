@@ -24,15 +24,17 @@ export default async function DiscoveriesPage({
   const q = (params.q ?? "").trim().toLowerCase();
   const matchedNarratives = q
     ? new Set(
-        all<{ narrative_id: string }>(
-          `SELECT na.narrative_id FROM narrative_assets na
-           JOIN assets a ON a.id = na.asset_id
-           WHERE lower(a.symbol) LIKE ? OR lower(a.name) LIKE ?`,
-          [`%${q}%`, `%${q}%`],
+        (
+          await all<{ narrative_id: string }>(
+            `SELECT na.narrative_id FROM narrative_assets na
+             JOIN assets a ON a.id = na.asset_id
+             WHERE lower(a.symbol) LIKE ? OR lower(a.name) LIKE ?`,
+            [`%${q}%`, `%${q}%`],
+          )
         ).map((row) => row.narrative_id),
       )
     : null;
-  const rows = listDiscoveries(sort).filter((row) => {
+  const rows = (await listDiscoveries(sort)).filter((row) => {
     if (stage !== "all" && row.stage !== stage) return false;
     if (!q) return true;
     const text = `${row.title} ${row.description ?? ""}`.toLowerCase();

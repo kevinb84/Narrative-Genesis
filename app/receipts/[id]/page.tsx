@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { get } from "@/lib/db";
 import { getReport } from "@/lib/db/read";
 import { formatTime } from "@/lib/format";
+import { ReceiptPublisher } from "@/components/receipt-publisher";
 import { memoPayload } from "@/lib/solana/memo";
 import { inspectMemoTransaction, verifyCanonical } from "@/lib/solana/verify";
 
@@ -20,7 +21,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 export default async function ReceiptPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const receipt = get<{
+  const receipt = await get<{
     id: string;
     report_id: string;
     content_hash: string;
@@ -32,7 +33,7 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
     created_at: string;
   }>(`SELECT * FROM solana_receipts WHERE id = ?`, [id]);
   if (!receipt) notFound();
-  const report = getReport(receipt.report_id);
+  const report = await getReport(receipt.report_id);
   const canonical = report ? (report.full_report as { canonical?: unknown }).canonical : null;
   let result: ReturnType<typeof verifyCanonical> | null = null;
   let chainError: string | null = null;
@@ -53,6 +54,17 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
         </div>
         <span className={`pill ${verified ? "mint" : "amber"}`}>{verified ? "Verified" : receipt.transaction_signature ? "Not verified" : "Awaiting signature"}</span>
       </header>
+      <ReceiptPublisher
+        reportId={receipt.report_id}
+        sha256={receipt.content_hash}
+        network={receipt.network}
+        preparedAt={report?.generated_at}
+        receipt={receipt}
+        verified={receipt.transaction_signature ? verified : null}
+        chainNote={[chainError, result?.memoError].filter(Boolean).join(" ") || null}
+        canSign={false}
+      />
+
       <p className="max-w-3xl text-sm leading-6 text-[#91a09f]">
         Anyone can recompute the report fingerprint and compare it with the SPL Memo. Narrative Genesis never holds the signing key.
         {chainError ? ` Chain check: ${chainError}.` : ""}

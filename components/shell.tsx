@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import { ConnectWallet } from "@/components/connect-wallet";
+import { FreshnessClock, FreshnessPill, UpdatedAgo } from "@/components/freshness-badge";
 import { Compass, FlaskConical, Layers3, ScrollText, Search, Waypoints } from "lucide-react";
 
 const links = [
@@ -17,15 +18,17 @@ const links = [
 export function Shell({
   children,
   discoveryCount,
-  live,
-  updatedLabel,
+  finishedAt,
+  runStatus,
   poolCount,
+  renderedAt,
 }: {
   children: React.ReactNode;
   discoveryCount: number;
-  live: boolean;
-  updatedLabel: string;
+  finishedAt: string | null;
+  runStatus: string | null;
   poolCount: number;
+  renderedAt: number;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -49,6 +52,7 @@ export function Shell({
   }
 
   return (
+    <FreshnessClock renderedAt={renderedAt}>
     <div className="shell">
       <aside className="side">
         <Link href="/" className="brand" aria-label="Narrative Genesis">
@@ -82,10 +86,13 @@ export function Shell({
           <div className="side-card space-y-2 text-sm">
             <div className="flex items-center justify-between">
               <span>System status</span>
-              <span className={`pill ${live ? "mint" : "amber"}`}>{live ? "Live" : "Stale"}</span>
+              <FreshnessPill finishedAt={finishedAt} status={runStatus} />
             </div>
-            <p className="text-xs text-[#91a09f]">Last update {updatedLabel}</p>
-            <p className="text-xs text-[#91a09f]">Pools in scope <span className="num text-[#f0f5f3]">{poolCount}</span></p>
+            <p className="text-xs text-[#91a09f]">
+              Last ingestion <UpdatedAgo finishedAt={finishedAt} status={runStatus} />
+            </p>
+            <p className="text-xs text-[#91a09f]">Fresh = within 30 min</p>
+            <p className="text-xs text-[#91a09f]">Pools in last run <span className="num text-[#f0f5f3]">{poolCount}</span></p>
           </div>
         </div>
       </aside>
@@ -111,5 +118,6 @@ export function Shell({
         {children}
       </div>
     </div>
+    </FreshnessClock>
   );
 }

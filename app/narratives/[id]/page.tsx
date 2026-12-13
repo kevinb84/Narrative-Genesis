@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActivityChart } from "@/components/charts";
+import { parseJson } from "@/lib/db";
 import { getNarrative } from "@/lib/db/read";
 import { formatTime, formatUsd, stageLabel } from "@/lib/format";
 
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export default async function NarrativeDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const data = getNarrative(id);
+  const data = await getNarrative(id);
   if (!data) notFound();
   const narrative = data.narrative as {
     proposed_label: string;
@@ -19,9 +20,9 @@ export default async function NarrativeDetail({ params }: { params: Promise<{ id
     current_breadth: number | null;
     current_momentum: number | null;
     first_detected_at: string;
-    metadata: string | null;
+    metadata: unknown;
   };
-  const metadata = narrative.metadata ? (JSON.parse(narrative.metadata) as { contradictory?: string[] }) : {};
+  const metadata = parseJson<{ contradictory?: string[] }>(narrative.metadata, {});
   const assets = data.assets as Array<{
     id: string;
     symbol: string;
@@ -43,7 +44,7 @@ export default async function NarrativeDetail({ params }: { params: Promise<{ id
     momentum: number | null;
     volume: number | null;
     liquidity: number | null;
-    evidence: string | null;
+    evidence: unknown;
   }>;
 
   return (
@@ -63,7 +64,7 @@ export default async function NarrativeDetail({ params }: { params: Promise<{ id
         <p className="mt-1 text-xs text-[#91a09f]">Each node is a stored snapshot. The line is time, not a forecast.</p>
         <div className="mt-4 flex gap-3 overflow-x-auto pb-2">
           {snapshots.map((snapshot, index) => {
-            const reason = snapshot.evidence ? (JSON.parse(snapshot.evidence) as { reason?: string }).reason : "";
+            const reason = parseJson<{ reason?: string }>(snapshot.evidence, {}).reason ?? "";
             return (
               <div key={snapshot.id} className="flex items-stretch gap-3">
                 <article className="w-56 shrink-0 rounded-2xl border border-[#273238] bg-[#10161a] p-3">
@@ -125,7 +126,7 @@ export default async function NarrativeDetail({ params }: { params: Promise<{ id
           <h2 className="text-lg">Lifecycle timeline</h2>
           <ol className="mt-3 space-y-3 text-sm">
             {snapshots.map((snapshot) => {
-              const reason = snapshot.evidence ? (JSON.parse(snapshot.evidence) as { reason?: string }).reason : "";
+              const reason = parseJson<{ reason?: string }>(snapshot.evidence, {}).reason ?? "";
               return (
                 <li key={snapshot.id}>
                   <span className="pill">{stageLabel(snapshot.lifecycle_stage)}</span>

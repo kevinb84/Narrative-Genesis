@@ -13,7 +13,7 @@ export default async function NarrativesPage({
 }) {
   const params = await searchParams;
   const stage = params.stage ?? "all";
-  const allRows = listNarratives();
+  const allRows = await listNarratives();
   const rows = allRows.filter((row) => stage === "all" || row.lifecycle_stage === stage);
 
   return (

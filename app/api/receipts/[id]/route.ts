@@ -3,10 +3,9 @@ import { jsonError, jsonOk } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
-export function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
-  return context.params.then(({ id }) => {
-    const receipt = get(`SELECT * FROM solana_receipts WHERE id = ?`, [id]);
-    if (!receipt) return jsonError("Receipt not found.", 404);
-    return jsonOk(receipt);
-  });
+export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+  const { id } = await context.params;
+  const receipt = await get(`SELECT * FROM solana_receipts WHERE id = ?`, [id]);
+  if (!receipt) return jsonError("Receipt not found.", 404);
+  return jsonOk(receipt);
 }
